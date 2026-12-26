@@ -46,7 +46,7 @@ en = "Starting OpenUT when Windows starts works only on Windows"
 place = "起動のメッセージボックス。理由の行"
 when = "ウィンドウの終了処理が失敗したか、終了の結果を受け取れなかったとき"
 ja = "ウィンドウの処理が途中で終了しました。"
-en = "The window operation ended unexpectedly."
+en = "The window closed unexpectedly"
 
 [windows_font_folder]
 place = "起動のメッセージボックス。理由の行"
@@ -166,7 +166,7 @@ en = "Couldn't get ready to exit with Ctrl+C"
 place = "起動のメッセージボックス。理由の行"
 when = "ログ監視の画面を開くとき、ログを読むスレッドを作れなかったとき"
 ja = "VIVE Hubのログを読み始められませんでした。"
-en = "Could not start reading the VIVE Hub logs."
+en = "Couldn't start reading the VIVE Hub logs"
 
 [watch_missing_logs]
 place = "ログ監視の画面。ステータスパネルの下の赤い行"
@@ -233,6 +233,7 @@ place = "起動のメッセージボックス。理由の行"
 when = "ドングルを読めなかったとき。{code} は OS が返したエラーコード"
 args = ["code"]
 ja = "ドングルの読み取りに失敗しました（エラーコード {code}）。"
+en = "Couldn't read from the dongle (error code\u00A0{code})"
 
 [dongle_backend]
 place = "起動のメッセージボックス。理由の行"
@@ -274,7 +275,7 @@ place = "起動のメッセージボックス。1 行目と、その下"
 when = "統合版かログ監視の形が誤りで終わるとき。{reason} は誤りの種類に応じた理由"
 args = ["reason"]
 ja = "エラーのため、OpenUTを終了します\n{reason}"
-en = "OpenUT will close because of an error\n{reason}"
+en = "OpenUT will exit because of an error\n{reason}"
 
 [restart_early]
 place = "再起動のメッセージボックス。1 行目と、その下"

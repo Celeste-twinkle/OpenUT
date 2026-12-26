@@ -291,7 +291,11 @@ fn frequency_controls(
         let response = ui
             .interact(rect, ids[index], Sense::CLICK)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let text = if hz == 50 { "50Hz" } else { "60Hz" };
+        let text = if hz == 50 {
+            settings::power_frequency_50(language)
+        } else {
+            settings::power_frequency_60(language)
+        };
         let active = hz == selected_hz;
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, text)
@@ -662,6 +666,38 @@ mod tests {
         );
         output.textures_delta.clear();
         (result, output.shapes)
+    }
+
+    #[test]
+    fn english_frequency_choices_fit_their_segments() {
+        let ctx = egui::Context::default();
+        let row = Rect::from_min_size(Pos2::new(20.0, 20.0), vec2(400.0, 60.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1_000.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                frequency_controls(
+                    ui,
+                    Language::En,
+                    row,
+                    FrequencyView {
+                        hz: 50,
+                        pending: false,
+                    },
+                    false,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        let left = row.right() - 144.0;
+        let mid = left + 64.0;
+        let right = mid + 64.0;
+        let fifty = text_rect(&output.shapes, settings::power_frequency_50(Language::En));
+        let sixty = text_rect(&output.shapes, settings::power_frequency_60(Language::En));
+        assert!(left <= fifty.left() && fifty.right() <= mid);
+        assert!(mid <= sixty.left() && sixty.right() <= right);
     }
 
     #[test]

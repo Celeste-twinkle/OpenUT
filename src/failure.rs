@@ -197,9 +197,10 @@ mod tests {
         let failure = Failure::NativeCleanup;
         let japanese_log = failure.message(Language::Ja).into_owned();
         let english = early_error::message(Language::En, desktop(), &failure).unwrap();
+        let english_reason = message_box::native_cleanup(Language::En);
         assert_eq!(
             english,
-            "OpenUT will close because of an error\nThe window operation ended unexpectedly."
+            message_box::desktop_exit(Language::En, english_reason)
         );
         assert_eq!(failure.message(Language::Ja), japanese_log);
         assert_eq!(japanese_log, "ウィンドウの処理が途中で終了しました。");
@@ -211,16 +212,23 @@ mod tests {
     }
 
     #[test]
-    fn unclassified_diagnostics_are_verbatim_and_missing_translations_keep_the_existing_fallback() {
+    fn unclassified_diagnostics_are_verbatim_in_every_language() {
         let line = "  synthetic library diagnostic: E7\t\u{2060}";
         let raw = Failure::Raw(line.to_owned());
         for language in Language::ALL {
             assert_eq!(raw.message(language).as_bytes(), line.as_bytes());
         }
-        // English is not released. This item deliberately has no English resource.
+    }
+
+    #[test]
+    fn dongle_read_uses_the_selected_translation_and_keeps_the_japanese_diagnostic() {
         let known = Failure::DongleRead { code: -7 };
         assert!(!Language::En.released());
-        assert_eq!(known.message(Language::En), known.message(Language::Ja));
+        assert_eq!(
+            known.message(Language::En),
+            message_box::dongle_read(Language::En, -7)
+        );
+        assert_ne!(known.message(Language::En), known.message(Language::Ja));
         assert_eq!(
             known.message(Language::Ja),
             "ドングルの読み取りに失敗しました（エラーコード -7）。"
@@ -256,7 +264,7 @@ mod tests {
         }
         assert_eq!(
             early_error::message(Language::En, desktop(), &known).as_deref(),
-            Some("OpenUT is already running")
+            Some(message_box::already_running(Language::En))
         );
         assert_eq!(
             early_error::message(Language::En, desktop(), &raw).as_deref(),
