@@ -1334,7 +1334,7 @@ fn lg5_button_measurement_preserves_japanese_and_expands_other_languages_to_the_
         crate::ui::desktop::fonts::load_for(Language::Ja).expect("Windows Japanese UI fonts"),
     );
     context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
-    let _ = context.run_ui(egui::RawInput::default(), |ui| {
+    let mut output = context.run_ui(egui::RawInput::default(), |ui| {
         let text = "A deliberately long button label";
         let measured = ui
             .painter()
@@ -1358,6 +1358,7 @@ fn lg5_button_measurement_preserves_japanese_and_expands_other_languages_to_the_
             }
         }
     });
+    output.textures_delta.clear();
 }
 
 #[test]
@@ -1367,7 +1368,7 @@ fn lg5_long_english_dialogs_expand_vertically_without_losing_words() {
         crate::ui::desktop::fonts::load_for(Language::Ja).expect("Windows Japanese UI fonts"),
     );
     context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
-    let _ = context.run_ui(egui::RawInput::default(), |ui| {
+    let mut output = context.run_ui(egui::RawInput::default(), |ui| {
         ui.set_width(392.0);
         let text="A longer dialog heading which needs several lines while preserving every word and the complete instruction";
         let wrapped=dialog_text(ui,Language::En,text,16.0,true);
@@ -1378,6 +1379,7 @@ fn lg5_long_english_dialogs_expand_vertically_without_losing_words() {
         assert!(galley.size().x<=392.0);
         assert_eq!(dialog_text(ui,Language::Ja,text,16.0,true),text);
     });
+    output.textures_delta.clear();
 }
 
 #[test]
@@ -1393,10 +1395,11 @@ fn lg5_actual_narrow_dialog_labels_do_not_rewrap_indivisible_spans() {
             crate::ui::desktop::fonts::load_for(Language::Ja).expect("Windows Japanese UI fonts"),
         );
         context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
-        let output = context.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = context.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(20.0);
             dialog_label(ui, language, text, 14.0, false, INK, None);
         });
+        output.textures_delta.clear();
         let label = output
             .shapes
             .iter()

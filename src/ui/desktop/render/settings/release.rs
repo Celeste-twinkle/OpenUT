@@ -1534,7 +1534,7 @@ mod lg5_adjacent_tests {
                     .expect("Windows Japanese UI fonts"),
             );
             context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
-            let output = context.run_ui(
+            let mut output = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 200.0))),
                     ..Default::default()
@@ -1550,6 +1550,7 @@ mod lg5_adjacent_tests {
                     );
                 },
             );
+            output.textures_delta.clear();
             let buttons: Vec<_> = output
                 .shapes
                 .iter()

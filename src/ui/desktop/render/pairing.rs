@@ -1485,7 +1485,7 @@ mod lg5_layout_tests {
             );
             context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
             let mut right = 0.0;
-            let output = context.run_ui(
+            let mut output = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 200.0))),
                     ..Default::default()
@@ -1496,6 +1496,7 @@ mod lg5_layout_tests {
                     assert!(!primary(ui, language, text, 88.0, false, None));
                 },
             );
+            output.textures_delta.clear();
             let button = output
                 .shapes
                 .iter()
