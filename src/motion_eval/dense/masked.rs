@@ -3,7 +3,9 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use openut_space::estimate::{EstimateOutput, Estimator, PriorSnapshot, Reference, TrackerSample};
+use openut_space::estimate::{
+    EstimateOutput, Estimator, Gate, Method, PriorSnapshot, Reference, TrackerSample,
+};
 
 use crate::motion_record::{ReadError, Row};
 
@@ -41,6 +43,35 @@ pub(super) struct Measured {
     pub sample: IntervalSample,
     pub estimate: Shares,
     pub hold: Shares,
+    pub mix: Option<MixSummary>,
+}
+
+/// Only poses which actually used a mixture contribute to this mean. Missing
+/// diagnostics are not zero-weight observations, including before the first turn.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct MixSummary {
+    pub leverage_max: Option<f64>,
+    hold_weight_sum: f64,
+    samples: u64,
+}
+
+impl MixSummary {
+    fn add(&mut self, leverage: f64, hold_weight: f64) {
+        if !leverage.is_finite()
+            || leverage < 0.0
+            || !hold_weight.is_finite()
+            || !(0.0..=1.0).contains(&hold_weight)
+        {
+            return;
+        }
+        self.leverage_max = Some(self.leverage_max.map_or(leverage, |old| old.max(leverage)));
+        self.hold_weight_sum += hold_weight;
+        self.samples += 1;
+    }
+
+    pub fn hold_weight_mean(self) -> Option<f64> {
+        (self.samples != 0).then(|| self.hold_weight_sum / self.samples as f64)
+    }
 }
 
 struct Measuring {
@@ -48,6 +79,7 @@ struct Measuring {
     cell: Option<u64>,
     estimate: Shares,
     hold: Shares,
+    mix: Option<MixSummary>,
 }
 
 impl Measuring {
@@ -59,6 +91,11 @@ impl Measuring {
         estimator: &Estimator,
     ) {
         self.loss.add(output, value, estimator);
+        if let Some(summary) = &mut self.mix
+            && let Some(diagnostic) = estimator.mix_diagnostics(value.sample.dev)
+        {
+            summary.add(diagnostic.leverage, diagnostic.hold_weight);
+        }
         let cell = elapsed / CELL;
         if self.cell.replace(cell) != Some(cell) {
             self.estimate.count((output.position - value.truth).norm());
@@ -71,6 +108,7 @@ impl Measuring {
             sample: self.loss.finish(estimator),
             estimate: self.estimate,
             hold: self.hold,
+            mix: self.mix,
         }
     }
 }
@@ -122,6 +160,7 @@ pub(super) enum Seen<'a> {
         sample: &'a TrackerSample,
         references: &'a [Reference],
         output: &'a EstimateOutput,
+        estimator: &'a Estimator,
     },
 }
 
@@ -201,6 +240,10 @@ pub(super) fn replay_detailed(
                                     cell: None,
                                     estimate: Shares::default(),
                                     hold: Shares::default(),
+                                    mix: (variant.method == Method::Ridge
+                                        && variant.gate == Gate::Turn
+                                        && variant.params.ood_mix != 0.0)
+                                        .then(MixSummary::default),
                                 })
                                 .collect(),
                             measured: Vec::new(),
@@ -242,6 +285,7 @@ pub(super) fn replay_detailed(
                         sample: &value.sample,
                         references: &references,
                         output: &output,
+                        estimator: &run.estimator,
                     });
                 }
                 if let Some(target) = run.targets.iter_mut().find(|target| target.key == key) {
@@ -282,4 +326,32 @@ pub(super) fn replay_detailed(
         measured: results.into_iter().map(|(_, measured)| measured).collect(),
         fit: fit.map(|fit| fit.finish(&estimator)),
     })
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::MixSummary;
+
+    #[test]
+    fn actual_mixture_poses_decide_the_mean_including_zero_hold_weight() {
+        let mut summary = MixSummary::default();
+        assert_eq!(summary.leverage_max, None);
+        assert_eq!(summary.hold_weight_mean(), None);
+        for (leverage, weight) in [(0.25, 0.0), (4.0, 0.3), (9.0, 0.9)] {
+            summary.add(leverage, weight);
+        }
+        assert_eq!(summary.leverage_max, Some(9.0));
+        assert!((summary.hold_weight_mean().unwrap() - 0.4).abs() < 1e-15);
+        for (leverage, weight) in [
+            (f64::NAN, 0.5),
+            (-1.0, 0.5),
+            (1.0, f64::INFINITY),
+            (1.0, 1.1),
+        ] {
+            summary.add(leverage, weight);
+        }
+        assert_eq!(summary.samples, 3);
+        assert_eq!(summary.leverage_max, Some(9.0));
+        assert!((summary.hold_weight_mean().unwrap() - 0.4).abs() < 1e-15);
+    }
 }

@@ -199,9 +199,29 @@ pub(super) struct Frozen {
     pub(super) score: Option<f64>,
     pub(super) hold_score: Option<f64>,
     coefficients: Arc<Vec<[f64; 3]>>,
+    factor: Option<(Arc<Vec<f64>>, f64)>,
     range: Option<Arc<([f64; FEATURES], [f64; FEATURES])>>,
 }
 impl Frozen {
+    pub(super) fn leverage(&self, frame: &Frame) -> Option<f64> {
+        let (lower, weight) = self.factor.as_ref()?;
+        leverage(lower, *weight, frame.features(self.mask))
+    }
+    pub(super) fn excess(&self, frame: &Frame, params: &Params) -> Option<f64> {
+        if self.mask & frame.mask != self.mask {
+            return None;
+        }
+        let range = self.range.as_ref()?;
+        Some(
+            indices(self.mask)
+                .filter(|&i| i != 0)
+                .fold(0.0_f64, |v, i| {
+                    v.max((range.0[i] - params.ridge_range_margin - frame.values[i]).max(0.0))
+                        .max((frame.values[i] - range.1[i] - params.ridge_range_margin).max(0.0))
+                }),
+        )
+    }
+
     pub(super) fn in_range(&self, frame: &Frame, params: &Params) -> bool {
         self.range.as_ref().is_some_and(|range| {
             self.mask & frame.mask == self.mask
@@ -326,6 +346,7 @@ struct Subset {
     fit_us: Option<u64>,
     solve_us: Option<u64>,
     coefficients: Option<Arc<Vec<[f64; 3]>>>,
+    factor: Option<(Arc<Vec<f64>>, f64)>,
     mixed: bool,
     saved_gram: Vec<f64>,
     saved_rhs: Vec<[f64; 3]>,
@@ -353,6 +374,7 @@ impl Subset {
             fit_us: None,
             solve_us: None,
             coefficients: None,
+            factor: None,
             mixed: false,
             saved_gram: vec![0.0; d * (d + 1) / 2],
             saved_rhs: vec![[0.0; 3]; d],
@@ -388,6 +410,7 @@ impl Subset {
             score: self.score(),
             hold_score: self.hold_score(),
             coefficients: Arc::clone(self.coefficients.as_ref()?),
+            factor: self.factor.clone(),
             range: None,
         })
     }
@@ -569,8 +592,16 @@ impl Subset {
     fn solve(&mut self, at_us: u64, params: &Params, prior: Option<&PriorModel>) -> bool {
         self.solve_us = Some(at_us);
         let (matrix, rhs) = self.equations(params, prior);
-        let Some(coefficients) = solve(&matrix, &rhs) else {
+        let Some((coefficients, lower)) = solve_factored(&matrix, &rhs) else {
             return false;
+        };
+        self.factor = if params.ood_mix != 0.0 {
+            Some((
+                Arc::new(lower),
+                self.weight + prior.map_or(0.0, |_| params.prior_weight),
+            ))
+        } else {
+            None
         };
         self.coefficients = Some(Arc::new(coefficients));
         self.mixed = prior.is_some();
@@ -1545,6 +1576,13 @@ impl Ridge {
             Candidate::OutOfRange
         }
     }
+    /// The same preferred, ready subset without an OOD selection gate.
+    pub(super) fn mix_candidate(&self, frame: &Frame, params: &Params) -> Option<Frozen> {
+        let mut model = self.best(frame, true, params)?;
+        model.range = Some(Arc::new(self.range(model.mask, params)));
+        model.factor.as_ref()?;
+        Some(model)
+    }
     /// The combinations that `candidate` can choose with the turn gate, best
     /// first. It copies what they learned, so later samples do not change it.
     pub(super) fn learned(&self, params: &Params) -> Option<RidgeLearned> {
@@ -1844,6 +1882,12 @@ fn factor(matrix: &[f64], d: usize) -> Option<Vec<f64>> {
 
 /// Solves a packed symmetric system with `N` right-hand sides.
 fn solve<const N: usize>(matrix: &[f64], rhs: &[[f64; N]]) -> Option<Vec<[f64; N]>> {
+    solve_factored(matrix, rhs).map(|(solution, _)| solution)
+}
+fn solve_factored<const N: usize>(
+    matrix: &[f64],
+    rhs: &[[f64; N]],
+) -> Option<(Vec<[f64; N]>, Vec<f64>)> {
     let d = rhs.len();
     let lower = factor(matrix, d)?;
     let mut solution = vec![[0.0; N]; d];
@@ -1867,7 +1911,7 @@ fn solve<const N: usize>(matrix: &[f64], rhs: &[[f64; N]]) -> Option<Vec<[f64; N
         .iter()
         .flatten()
         .all(|v| v.is_finite())
-        .then_some(solution)
+        .then_some((solution, lower))
 }
 
 #[cfg(test)]
@@ -1886,3 +1930,6 @@ mod others_tests;
 mod prior_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod mix_tests;

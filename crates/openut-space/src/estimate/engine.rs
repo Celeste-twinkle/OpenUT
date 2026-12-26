@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use super::learning::{
     LearningRuleStatistics, ModelCheck, ResumeWatch, TorsoDistance, WrongResume,
 };
+use super::mix::{self, Anchor};
 use super::model::{self, Observation, Pair};
 use super::parts::Parts;
 use super::ridge::{self, Candidate, Frame, Ridge};
@@ -27,6 +28,9 @@ mod learn_guard_tests;
 #[cfg(test)]
 #[path = "learning_tests.rs"]
 mod learning_tests;
+#[cfg(test)]
+#[path = "mix_engine_tests.rs"]
+mod mix_tests;
 #[cfg(test)]
 #[path = "runaway_tests.rs"]
 mod runaway_tests;
@@ -191,6 +195,7 @@ struct Tracker {
     active: Option<Frozen>,
     ridge: Option<Ridge>,
     ridge_active: Option<FrozenRidge>,
+    mix: mix::State,
     ridge_ever_used: bool,
     ridge_available_mask: Option<u8>,
     loss_rotation: Option<Quat>,
@@ -226,6 +231,7 @@ impl Default for Tracker {
             active: None,
             ridge: None,
             ridge_active: None,
+            mix: mix::State::default(),
             ridge_ever_used: false,
             ridge_available_mask: None,
             loss_rotation: None,
@@ -285,6 +291,10 @@ impl Estimator {
     }
     pub fn params(&self) -> &Params {
         &self.params
+    }
+    /// Only present for a finite mixed prediction actually sent by `prepare`.
+    pub fn mix_diagnostics(&self, dev: u32) -> Option<super::MixDiagnostics> {
+        self.trackers.get(&dev)?.mix.diagnostics
     }
     pub fn statistics(&self) -> &Statistics {
         &self.statistics
@@ -429,6 +439,7 @@ impl Estimator {
                             tracker.ridge_active = None;
                             tracker.active = None;
                             tracker.ridge_available_mask = None;
+                            tracker.mix = mix::State::default();
                         } else {
                             for changed in [old, new].into_iter().flatten() {
                                 tracker.pairs.remove(&ReferenceId::Tracker(changed));
@@ -478,6 +489,7 @@ impl Estimator {
                 );
                 if discard_active {
                     tracker.ridge_active = None;
+                    tracker.mix.active = None;
                 }
             }
             if invalidate
@@ -1044,6 +1056,9 @@ impl Estimator {
                 .get(&sample.dev)
                 .is_some_and(|guard| sample.at_us < guard.excluded_until);
         let floor = self.floor_for(sample.dev);
+        let mix_enabled =
+            self.params.ood_mix != 0.0 && self.method == Method::Ridge && self.gate == Gate::Turn;
+        let mix_torso = self.known_torso() == Some(sample.dev);
         let turn_deg = match (self.method, self.parts.status().torso) {
             (Method::Ridge, Some(torso)) if torso == sample.dev => self.params.turn_torso_deg,
             (Method::Ridge, Some(_)) => self.params.turn_foot_deg,
@@ -1051,6 +1066,12 @@ impl Estimator {
         };
         let t = self.trackers.entry(sample.dev).or_default();
         t.pending = None;
+        t.mix.enabled = mix_enabled;
+        if !mix_enabled {
+            t.mix.active = None;
+        }
+        t.mix.torso = mix_torso;
+        t.mix.diagnostics = None;
         t.ridge_available_mask = None;
         if t.last_at.is_some_and(|last| sample.at_us < last) {
             self.statistics.backwards = self.statistics.backwards.saturating_add(1);
@@ -1091,6 +1112,12 @@ impl Estimator {
             t.loss_rotation = sample.rotation.normalized();
             t.loss_turn_deg = Some(turn_deg);
             t.turned = false;
+            if mix_enabled && t.stop.is_none() {
+                t.mix.anchor = previous
+                    .zip(refs.get(&ReferenceId::Hmd))
+                    .and_then(|(p, h)| Anchor::new(&sample, p, h.position));
+                t.mix.active = None;
+            }
         } else if status == 2 {
             t.loss_rotation = None;
             t.loss_turn_deg = None;
@@ -1250,13 +1277,33 @@ impl Estimator {
                 if t.active.is_some() || t.ridge_active.is_some() {
                     // Keep the loss's model and offset. Its output is already
                     // near the body, so there is nothing to reconnect.
-                    events.push(active_event(
-                        t,
-                        &sample,
-                        EventKind::Runaway,
-                        Reason::Return,
-                        &self.params,
-                    ));
+                    if t.mix.active.is_some()
+                        && let (Some(frame), Some(model)) =
+                            (&frame, t.ridge_active.as_ref().map(|a| a.model.clone()))
+                    {
+                        t.mix.runaway_anchor(sample.at_us, &self.params);
+                        connect_mix(
+                            t,
+                            &sample,
+                            &refs,
+                            frame,
+                            model,
+                            &self.params,
+                            EventKind::Runaway,
+                            &mut events,
+                        );
+                        if let Some(event) = events.last_mut() {
+                            event.reason = Some(Reason::Return);
+                        }
+                    } else {
+                        events.push(active_event(
+                            t,
+                            &sample,
+                            EventKind::Runaway,
+                            Reason::Return,
+                            &self.params,
+                        ));
+                    }
                     t.stop = Some(Stop::new(Reason::Return, sample.at_us));
                 } else {
                     enter_runaway(
@@ -1364,14 +1411,25 @@ impl Estimator {
             {
                 active_available = frame.as_ref().is_some_and(|frame| {
                     frame.mask & active.model.mask == active.model.mask
-                        && active.model.in_range(frame, &self.params)
+                        && (t.mix.active.is_some() || active.model.in_range(frame, &self.params))
+                        && t.mix.active.as_ref().is_none_or(|mixed| {
+                            mixed
+                                .joint
+                                .as_ref()
+                                .is_none_or(|(id, _)| refs.contains_key(id))
+                        })
                 });
                 // Returning references only replace an active ridge with a
                 // larger available subset, never with a different pair.
                 if active_available
                     && let (Some(ridge), Some(frame)) = (&t.ridge, &frame)
-                    && let Candidate::Available(next) =
+                    && let Candidate::Available(next) = if t.mix.active.is_some() {
+                        ridge
+                            .mix_candidate(frame, &self.params)
+                            .map_or(Candidate::Unavailable, Candidate::Available)
+                    } else {
                         ridge.candidate(frame, self.gate == Gate::Turn, &self.params)
+                    }
                     && (
                         (next.mask & !ridge::HIP_MASK).count_ones(),
                         next.mask & ridge::HIP_MASK != 0,
@@ -1380,22 +1438,62 @@ impl Estimator {
                         active.model.mask & ridge::HIP_MASK != 0,
                     )
                 {
-                    connect_ridge(
-                        t,
-                        &sample,
-                        frame,
-                        next,
-                        &self.params,
-                        EventKind::Switch,
-                        &mut events,
-                    );
+                    if t.mix.active.is_some() {
+                        connect_mix(
+                            t,
+                            &sample,
+                            &refs,
+                            frame,
+                            next,
+                            &self.params,
+                            EventKind::Switch,
+                            &mut events,
+                        );
+                    } else {
+                        connect_ridge(
+                            t,
+                            &sample,
+                            frame,
+                            next,
+                            &self.params,
+                            EventKind::Switch,
+                            &mut events,
+                        );
+                    }
                 }
+            }
+            // A temporary joint fallback must not block a ready composite when
+            // its HMD/subset becomes available again. Neither old selector flag
+            // participates in this transition.
+            if t.mix.enabled
+                && t.mix.ready()
+                && (t.turned || was_runaway)
+                && t.mix.active.is_none()
+                && t.active.is_some()
+                && let Some(frame) = &frame
+                && let Some(model) = t
+                    .ridge
+                    .as_ref()
+                    .and_then(|r| r.mix_candidate(frame, &self.params))
+                && connect_mix(
+                    t,
+                    &sample,
+                    &refs,
+                    frame,
+                    model,
+                    &self.params,
+                    EventKind::Switch,
+                    &mut events,
+                )
+            {
+                active_available = true;
             }
             // Mode 2 revisits ridge candidates after every turned loss pose,
             // including while a still-available joint fallback is active.
             if (status == 4 || was_runaway)
                 && self.method == Method::Ridge
                 && (self.gate == Gate::Turn || was_runaway)
+                && !(t.mix.enabled && t.mix.ready())
                 && self.params.turn_ood == 2.0
                 && (t.turned || was_runaway)
                 && t.ridge_active.is_none()
@@ -1461,11 +1559,23 @@ impl Estimator {
                 }
             }
             if let (Some(a), Some(frame)) = (&t.ridge_active, &frame) {
-                if let (Some(prediction), Some(reference)) =
-                    (a.model.predict(frame), refs.get(&ReferenceId::Hmd))
+                let prediction = if let Some(active) = &t.mix.active {
+                    t.mix
+                        .predict(active, &a.model, frame, &sample, &refs, &self.params)
+                        .map(|p| (p.position, Some(p.diagnostics)))
+                } else {
+                    a.model.predict(frame).map(|p| (p, None))
+                };
+                if let (Some((prediction, diagnostics)), Some(reference)) =
+                    (prediction, refs.get(&ReferenceId::Hmd))
                 {
+                    t.mix.diagnostics = diagnostics;
                     let mut ridge_params = self.params.clone();
-                    ridge_params.offset_tau_s = ridge_params.ridge_offset_tau_s;
+                    ridge_params.offset_tau_s = if t.mix.active.is_some() {
+                        ridge_params.mix_offset_tau_s
+                    } else {
+                        ridge_params.ridge_offset_tau_s
+                    };
                     position = prediction
                         + a.offset
                             .value(seconds(sample.at_us.saturating_sub(a.at_us)), &ridge_params);
@@ -1595,6 +1705,14 @@ impl Estimator {
         }
         if self.runaway && self.params.runaway_back_s > 0.0 && state < 2 {
             remember_sent(t, sample.at_us, position, &self.params);
+        }
+        if mix_enabled && state < 2 {
+            t.mix.remember(
+                &sample,
+                position,
+                refs.get(&ReferenceId::Hmd).map(|h| h.position),
+                &self.params,
+            );
         }
         let eligible = status == 2
             && t.phase == Phase::Tracking
@@ -1800,6 +1918,13 @@ impl Estimator {
                 rules.long_outliers = rules
                     .long_outliers
                     .saturating_add(u64::from(observation.reached_long_run()));
+                if self.params.ood_mix != 0.0
+                    && self.gate == Gate::Turn
+                    && observation.learned()
+                    && let Some(hmd) = refs.get(&ReferenceId::Hmd)
+                {
+                    t.mix.learn(&normalized, hmd.position, &self.params);
+                }
                 if self.params.torso_far == 1.0
                     && torso == Some(sample.dev)
                     && observation.learned()
@@ -1810,6 +1935,7 @@ impl Estimator {
                 }
                 if observation == Observation::Reset {
                     t.ridge_active = None;
+                    t.mix = mix::State::default();
                     // Until ridge is selected, even event output must match
                     // the unchanged joint estimator (LE-10(2)/(3)).
                     if t.ridge_ever_used {
@@ -2025,7 +2151,11 @@ fn active_event(
     let elapsed = |at_us: u64| seconds(sample.at_us.saturating_sub(at_us));
     let (reference, score, offset) = if let Some(a) = &t.ridge_active {
         let mut ridge_params = params.clone();
-        ridge_params.offset_tau_s = ridge_params.ridge_offset_tau_s;
+        ridge_params.offset_tau_s = if t.mix.active.is_some() {
+            ridge_params.mix_offset_tau_s
+        } else {
+            ridge_params.ridge_offset_tau_s
+        };
         (
             Some(ReferenceId::Ridge),
             a.model.score,
@@ -2056,6 +2186,7 @@ fn reset(t: &mut Tracker, dev: u32, reason: Reason, at_us: u64) -> Event {
     t.ridge_active = None;
     t.ridge_ever_used = false;
     t.ridge_available_mask = None;
+    t.mix = mix::State::default();
     t.loss_rotation = None;
     t.loss_turn_deg = None;
     t.turned = false;
@@ -2130,6 +2261,8 @@ fn choose<'a>(
     })
 }
 fn hold(t: &mut Tracker, sample: &TrackerSample, reason: Reason, events: &mut Vec<Event>) {
+    t.mix.active = None;
+    t.mix.diagnostics = None;
     if t.phase != Phase::Holding {
         events.push(event(
             sample.dev,
@@ -2170,6 +2303,7 @@ fn experimental_hold(
 /// keep every fit. Its orientation is not a turn of the loss before it.
 fn hold_restart(t: &mut Tracker, sample: &TrackerSample, events: &mut Vec<Event>) {
     experimental_hold(t, sample, Reason::State3, events);
+    t.mix.anchor = None;
     t.loss_rotation = None;
     t.loss_turn_deg = None;
     t.turned = false;
@@ -2223,6 +2357,52 @@ fn connect(
         };
         hold(t, sample, reason, events);
     }
+}
+#[allow(clippy::too_many_arguments)]
+fn connect_mix(
+    t: &mut Tracker,
+    sample: &TrackerSample,
+    refs: &BTreeMap<ReferenceId, Reference>,
+    frame: &Frame,
+    model: ridge::Frozen,
+    params: &Params,
+    kind: EventKind,
+    events: &mut Vec<Event>,
+) -> bool {
+    let active = mix::Active {
+        joint: if (params.ood_mix == 1.0 && !t.mix.torso) || params.mix_joint == 1.0 {
+            best_pair(t, refs, params).and_then(|(id, pair)| pair.mixture().map(|pair| (id, pair)))
+        } else {
+            None
+        },
+        anchor: t.mix.anchor,
+    };
+    let Some(prediction) = t.mix.predict(&active, &model, frame, sample, refs, params) else {
+        return false;
+    };
+    let initial = t.last_position.unwrap_or(sample.position) - prediction.position;
+    let offset = Offset::new(initial, prediction.variance.sqrt(), params);
+    let score = model.score;
+    t.active = None;
+    t.ridge_active = Some(FrozenRidge {
+        model,
+        offset,
+        at_us: sample.at_us,
+    });
+    t.mix.active = Some(active);
+    t.ridge_ever_used = true;
+    t.blend = None;
+    t.phase = Phase::Estimating;
+    events.push(event(
+        sample.dev,
+        sample.at_us,
+        kind,
+        Some(ReferenceId::Ridge),
+        score,
+        initial.norm(),
+        None,
+    ));
+    true
 }
 fn connect_ridge(
     t: &mut Tracker,
@@ -2314,6 +2494,20 @@ fn connect_candidate(
     candidate: Candidate,
     events: &mut Vec<Event>,
 ) {
+    if gate == Gate::Turn
+        && t.turned
+        && t.mix.enabled
+        && t.mix.ready()
+        && let Some(frame) = frame
+        && let Some(model) = t
+            .ridge
+            .as_ref()
+            .and_then(|r| r.mix_candidate(frame, params))
+        && connect_mix(t, sample, refs, frame, model, params, kind, events)
+    {
+        return;
+    }
+    t.mix.active = None;
     if gate == Gate::Turn && !t.turned {
         if !matches!(candidate, Candidate::Unavailable) || best_pair(t, refs, params).is_some() {
             experimental_hold(t, sample, Reason::Still, events);
@@ -2406,6 +2600,8 @@ fn connect_candidate(
     }
 }
 fn begin_blend(t: &mut Tracker, sample: &TrackerSample, params: &Params, events: &mut Vec<Event>) {
+    t.mix.active = None;
+    t.mix.anchor = None;
     let delta = t.last_position.unwrap_or(sample.position) - sample.position;
     t.stop = None;
     interrupt_runaway(t);
@@ -2506,6 +2702,9 @@ fn enter_runaway(
     reason: Reason,
     events: &mut Vec<Event>,
 ) {
+    if t.mix.enabled {
+        t.mix.runaway_anchor(sample.at_us, params);
+    }
     let mut stop = Stop::new(reason, sample.at_us);
     let first = events.len();
     connect_runaway(

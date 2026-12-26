@@ -16,7 +16,7 @@ use super::super::long::{BodyPart, HiddenSet, Posture};
 use super::super::replay::exceeds;
 use super::super::report::{Distribution, ReadCounts};
 use super::super::select::Rejected;
-use super::masked::{Measured, Shares};
+use super::masked::{Measured, MixSummary, Shares};
 use super::plan::{NightPlan, RunPlan, Window, block};
 use super::{DenseSettings, Novel, SECOND};
 
@@ -216,14 +216,26 @@ struct WithShares<T> {
     errors: T,
     over_30: Percent,
     within_10: Percent,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    mix: Option<MixFields>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct MixFields {
+    lev_max: Option<f64>,
+    mix_l: Option<f64>,
 }
 
 impl<T> WithShares<T> {
-    fn new(errors: T, shares: Shares) -> Self {
+    fn new(errors: T, shares: Shares, mix: Option<MixSummary>) -> Self {
         Self {
             errors,
             over_30: Percent::of(shares.over_30, shares.cells),
             within_10: Percent::of(shares.within_10, shares.cells),
+            mix: mix.map(|summary| MixFields {
+                lev_max: summary.leverage_max,
+                mix_l: summary.hold_weight_mean(),
+            }),
         }
     }
 }
@@ -479,14 +491,17 @@ fn interval(report: &DenseReport, item: &Item) -> IntervalRow {
         segment: report.segment(item.window.segment),
         posture: item.window.posture.name(),
         block: item.block,
-        hold: WithShares::new((&first.sample.hold).into(), first.hold),
+        hold: WithShares::new((&first.sample.hold).into(), first.hold, None),
         variants: report
             .variant_order
             .iter()
             .zip(&item.results)
             .map(|(name, result)| {
                 let errors = (&result.sample.estimate).into();
-                (name.clone(), WithShares::new(errors, result.estimate))
+                (
+                    name.clone(),
+                    WithShares::new(errors, result.estimate, result.mix),
+                )
             })
             .collect(),
     }
@@ -624,4 +639,31 @@ pub(in crate::motion_eval) fn write_text(
         super::super::refit::write_text(fit, out)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_mixtures_omit_fields_and_an_enabled_empty_interval_uses_nulls() {
+        let fields = |mix| {
+            serde_json::to_value(WithShares::new(
+                serde_json::json!({"used": "hold"}),
+                Shares::default(),
+                mix,
+            ))
+            .unwrap()
+        };
+        let disabled = fields(None);
+        assert!(disabled.get("lev_max").is_none());
+        assert!(disabled.get("mix_l").is_none());
+        let empty = fields(Some(MixSummary::default()));
+        assert!(empty["lev_max"].is_null());
+        assert!(empty["mix_l"].is_null());
+        let mut legacy_fields = empty;
+        legacy_fields.as_object_mut().unwrap().remove("lev_max");
+        legacy_fields.as_object_mut().unwrap().remove("mix_l");
+        assert_eq!(legacy_fields, disabled);
+    }
 }

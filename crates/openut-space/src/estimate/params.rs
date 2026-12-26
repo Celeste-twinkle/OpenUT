@@ -54,6 +54,11 @@ pub struct Params {
     pub turn_undecided_deg: f64,
     pub turn_select: f64,
     pub turn_ood: f64,
+    pub ood_mix: f64,
+    pub mix_gain: f64,
+    pub mix_range: f64,
+    pub mix_offset_tau_s: f64,
+    pub mix_joint: f64,
     pub resume_fix: f64,
     pub ref_guard_hmd_m: f64,
     pub ref_guard_jump_m: f64,
@@ -157,6 +162,11 @@ impl Default for Params {
             turn_undecided_deg: 10.0,
             turn_select: 0.0,
             turn_ood: 2.0,
+            ood_mix: 0.0,
+            mix_gain: 0.3,
+            mix_range: 0.1,
+            mix_offset_tau_s: 1.0,
+            mix_joint: 0.0,
             resume_fix: 0.0,
             ref_guard_hmd_m: 2.5,
             ref_guard_jump_m: 0.2,
@@ -226,6 +236,7 @@ impl Params {
 
     pub fn validate(&self) -> Result<(), ParameterError> {
         let positive = [
+            self.mix_range,
             self.sample_hz,
             self.ref_max_age_ms,
             self.fit_tau_s,
@@ -256,6 +267,8 @@ impl Params {
             self.fit_yaw_deg,
         ];
         let nonnegative = [
+            self.mix_gain,
+            self.mix_offset_tau_s,
             self.settle_s,
             self.ridge,
             self.use_max_m,
@@ -294,6 +307,7 @@ impl Params {
             || !(1..=4).contains(&self.ridge_slots)
             || self.ridge_ready_samples == 0
             || [
+                self.mix_joint,
                 self.turn_select,
                 self.resume_fix,
                 self.learn_guard,
@@ -312,6 +326,9 @@ impl Params {
             ]
             .into_iter()
             .any(|value| value != 0.0 && value != 1.0)
+            || ![0.0, 1.0, 2.0].contains(&self.ood_mix)
+            || self.mix_gain > 100.0
+            || (self.mix_joint == 1.0 && self.ood_mix != 2.0)
             || ![0.0, 1.0, 2.0].contains(&self.turn_ood)
             || ![1.0, 2.0, 3.0].contains(&self.runaway_rule)
             || self.fit_votes == 0
@@ -449,6 +466,11 @@ impl Params {
                 "turn_undecided_deg" => next.turn_undecided_deg = v,
                 "turn_select" => next.turn_select = v,
                 "turn_ood" => next.turn_ood = v,
+                "ood_mix" => next.ood_mix = v,
+                "mix_gain" => next.mix_gain = v,
+                "mix_range" => next.mix_range = v,
+                "mix_offset_tau_s" => next.mix_offset_tau_s = v,
+                "mix_joint" => next.mix_joint = v,
                 "resume_fix" => next.resume_fix = v,
                 "ref_guard_hmd_m" => next.ref_guard_hmd_m = v,
                 "ref_guard_jump_m" => next.ref_guard_jump_m = v,
@@ -479,7 +501,14 @@ impl Params {
                 _ => return Err(error()),
             }
         }
-        next.validate()?;
+        // Combination validity belongs to the completed option list, so
+        // --set mix_joint=1 --set ood_mix=2 is independent of argument order.
+        let mut scalar_check = next.clone();
+        scalar_check.mix_joint = 0.0;
+        scalar_check.validate()?;
+        if next.mix_joint != 0.0 && next.mix_joint != 1.0 {
+            return Err(error());
+        }
         *self = next;
         Ok(())
     }
@@ -842,6 +871,49 @@ mod tests {
                 assert!(p.set(name, value).is_err(), "{name}={value}");
                 assert_eq!(p, before);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::*;
+    #[test]
+    fn mix_parameters_validate_finite_ranges_and_final_combinations() {
+        let p = Params::default();
+        assert_eq!(
+            [
+                p.ood_mix,
+                p.mix_gain,
+                p.mix_range,
+                p.mix_offset_tau_s,
+                p.mix_joint
+            ],
+            [0.0, 0.3, 0.1, 1.0, 0.0]
+        );
+        for (name, value) in [
+            ("ood_mix", "3"),
+            ("mix_gain", "100.1"),
+            ("mix_gain", "NaN"),
+            ("mix_range", "0"),
+            ("mix_offset_tau_s", "inf"),
+            ("mix_joint", "2"),
+        ] {
+            assert!(Params::default().set(name, value).is_err(), "{name}");
+        }
+        for order in [false, true] {
+            let mut p = Params::default();
+            if order {
+                p.set("ood_mix", "2").unwrap();
+            }
+            p.set("mix_joint", "1").unwrap();
+            if !order {
+                assert!(p.validate().is_err());
+                p.set("ood_mix", "2").unwrap();
+            }
+            p.validate().unwrap();
+            p.set("ood_mix", "1").unwrap();
+            assert!(p.validate().is_err());
         }
     }
 }
