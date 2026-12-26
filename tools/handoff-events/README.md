@@ -23,7 +23,7 @@ Issue・PR に `role:impl`・`role:review` のラベルが付いたことを、C
 
 | 決まり | 値 | 変え方 |
 |---|---|---|
-| 同じ購読先（担当のタスク）に届ける間隔 | 初回は即時。その後は前に届けてから 10 分。未配信の知らせがあるときだけ、まとめて 1 回で届ける | 環境変数 `COOLDOWN_SEC` |
+| 同じ購読先（担当のタスク）に届ける間隔 | 初回は即時。その後は前に届けてから、本番は 4 時間（D-288）、コードの既定は 10 分。未配信の通知があるときだけ、まとめて 1 回で届ける | `wrangler.jsonc` の `vars` の `COOLDOWN_SEC`（秒。本番は `14400`） |
 | 1 時間に届ける回数（全担当の合計） | 20 回まで（届いた回だけ数える） | `src/app.mjs` の `maxDeliveriesPerHour` |
 | 届かなかったときのやり直し | 2 分後。続けて失敗すると、間隔を 2 倍ずつ延ばす（30 分まで） | `src/app.mjs` の `retryMs`・`maxRetryMs` |
 | 1 つのイベントに載せる番号 | 新しい順に 50 件まで（`count` は、そのイベントで知らせる全部の件数） | `src/app.mjs` の `maxItemsPerEvent` |
@@ -78,6 +78,8 @@ node --test tools/handoff-events/*.test.mjs
 ## デプロイ
 
 Cloudflare の Workers Builds が、main のこのフォルダーの変更のたびに、`npx wrangler deploy` でデプロイする（ルートディレクトリは `tools/handoff-events`、監視するパスは `tools/handoff-events/*`）。手でデプロイするときは、このフォルダーで `npx wrangler deploy`（Cloudflare へのログインが要る。オーナーの作業）。
+
+**Worker の変数は、`wrangler.jsonc` の `vars` に書く。Cloudflare のダッシュボードでは設定しない。** `wrangler deploy` は、`wrangler.jsonc` にない変数を、デプロイのたびに Worker から消す。12/23 のデプロイでは、ダッシュボードで設定していた `COOLDOWN_SEC`（14400）が消え、間隔がコードの既定の 10 分に戻った。値を変えるときは、`wrangler.jsonc` を直す PR を出す（main に入るとデプロイされる）。いまの間隔は、`/status` の `log` で確認できる（`reported (cooldown)` と記録された通知は、その担当への前の `delivered` から `COOLDOWN_SEC` 秒たった時点で届く）。
 
 ## 外部ライブラリ
 
