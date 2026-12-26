@@ -589,10 +589,7 @@ mod windows {
                 (devices, source)
             }
         };
-        let source = match source {
-            Ok(source) => source,
-            Err(error) => return Err(error.into()),
-        };
+        let source = source?;
         let camera_rate = frequency.snapshot().rate;
         log.write(format_args!(
             "{}",
