@@ -1,5 +1,9 @@
 //! Visible failures for desktop launches, independent of the native dialog and exit.
 
+use crate::failure::Failure;
+use crate::language::Language;
+use crate::text::message_box;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum DesktopEnd {
     #[default]
@@ -16,7 +20,7 @@ pub struct DesktopState {
 }
 
 pub struct DesktopOutcome {
-    pub result: Result<i32, String>,
+    pub result: Result<i32, Failure>,
     pub state: DesktopState,
 }
 
@@ -39,28 +43,26 @@ pub struct Context {
 
 /// Apply release.md 1.9 in one place. A current explicit exit choice belongs to
 /// its existing close/restart/update notification, even in a relaunched process.
-pub fn message(context: Context, console_line: &str) -> Option<String> {
+pub fn message(language: Language, context: Context, failure: &Failure) -> Option<String> {
     if context.desktop.end != DesktopEnd::RuntimeFinished {
         return None;
     }
+    let reason = failure.message(language);
     if !context.desktop.window_opened {
         if context.updated {
-            return Some(crate::restart::update::early_error_message(console_line));
+            return Some(crate::restart::update::early_error_message(
+                language, &reason,
+            ));
         }
         if context.restarted {
-            return Some(crate::restart::early_error_message(console_line));
+            return Some(crate::restart::early_error_message(language, &reason));
         }
     }
     match context.scene {
-        Scene::RemovedTry => Some(console_line.to_owned()),
-        Scene::Arguments => Some(format!("起動の引数が正しくありません\n{console_line}")),
-        Scene::Desktop => {
-            if console_line == crate::paths::TrackerNamesLoadNotice::Busy.message() {
-                Some(console_line.to_owned())
-            } else {
-                Some(format!("エラーのため、OpenUTを終了します\n{console_line}"))
-            }
-        }
+        Scene::RemovedTry => Some(reason.into_owned()),
+        Scene::Arguments => Some(message_box::arguments(language, reason)),
+        Scene::Desktop if failure.is_already_running() => Some(reason.into_owned()),
+        Scene::Desktop => Some(message_box::desktop_exit(language, reason)),
         Scene::Subcommand => None,
     }
 }
@@ -68,12 +70,13 @@ pub fn message(context: Context, console_line: &str) -> Option<String> {
 /// Native dialogs are synchronous. Keep the exit behind their return boundary;
 /// tests supply a fake exit instead of terminating the test process.
 pub fn finish_with<T>(
+    language: Language,
     context: Context,
-    console_line: &str,
+    failure: &Failure,
     mut show: impl FnMut(&str),
     exit: impl FnOnce() -> T,
 ) -> T {
-    if let Some(message) = message(context, console_line) {
+    if let Some(message) = message(language, context, failure) {
         show(&message);
     }
     exit()
@@ -84,16 +87,16 @@ pub fn finish_with<T>(
 pub fn native_cleanup_with<E>(
     result: Result<(), E>,
     record: impl FnOnce(&str),
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     result.map_err(|_| {
-        let line = "ウィンドウの処理が途中で終了しました。";
-        record(line);
-        line.to_owned()
+        let failure = Failure::NativeCleanup;
+        record(&failure.message(Language::Ja));
+        failure
     })
 }
 
 #[cfg(windows)]
-pub fn native_cleanup<E>(result: Result<(), E>) -> Result<(), String> {
+pub fn native_cleanup<E>(result: Result<(), E>) -> Result<(), Failure> {
     native_cleanup_with(result, |line| {
         crate::run::AppLog::open().write(format_args!("{line}"))
     })

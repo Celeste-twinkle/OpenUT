@@ -1,5 +1,6 @@
 //! Controls the shared watcher loop from the desktop event loop.
 
+use crate::failure::Failure as AppFailure;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -22,7 +23,7 @@ pub(super) struct Selections {
 struct State {
     selections: Selections,
     display: Option<DisplayModel>,
-    error: Option<String>,
+    error: Option<AppFailure>,
 }
 
 pub(super) struct DesktopState {
@@ -74,7 +75,7 @@ pub struct WatchSession {
 }
 
 impl WatchSession {
-    pub fn spawn() -> Result<Self, String> {
+    pub fn spawn() -> Result<Self, AppFailure> {
         let paths = AppPaths::resolve(None, None);
         let (config, warning) = WatchConfig::read(paths.config.as_deref());
         let tracking_wait_s = config.engine.rules.r5.wait_s;
@@ -90,7 +91,7 @@ impl WatchSession {
                     worker_state.lock().error = Some(error);
                 }
             })
-            .map_err(|_| "VIVE Hubのログを読み始められませんでした。".to_owned())?;
+            .map_err(|_| AppFailure::WatchStart)?;
         Ok(Self {
             paths,
             state,
@@ -103,7 +104,7 @@ impl WatchSession {
         self.state.lock().display.clone()
     }
 
-    pub fn error(&self) -> Option<String> {
+    pub fn error(&self) -> Option<AppFailure> {
         self.state.lock().error.clone()
     }
 
@@ -115,30 +116,41 @@ impl WatchSession {
         self.tracking_wait_s
     }
 
-    pub fn set_log_dir(&self, path: PathBuf) -> Result<(), String> {
+    pub fn set_log_dir(
+        &self,
+        language: crate::language::Language,
+        path: PathBuf,
+    ) -> Result<(), AppFailure> {
         if !discover::has_server_log(&path) {
-            return Err(
-                "このフォルダーにはVIVE Hubのログがありません。\n選び直してください".into(),
-            );
+            return Err(AppFailure::WatchMissingLogs);
         }
         let mut state = self.state.lock();
         let selections = Selections {
             log_dir: Some(path),
             notify: state.selections.notify,
         };
-        self.save(&mut state, selections)
+        self.save(language, &mut state, selections)
     }
 
-    pub fn set_notify(&self, notify: NotifyConfig) -> Result<(), String> {
+    pub fn set_notify(
+        &self,
+        language: crate::language::Language,
+        notify: NotifyConfig,
+    ) -> Result<(), AppFailure> {
         let mut state = self.state.lock();
         let selections = Selections {
             log_dir: state.selections.log_dir.clone(),
             notify,
         };
-        self.save(&mut state, selections)
+        self.save(language, &mut state, selections)
     }
 
-    fn save(&self, state: &mut State, selections: Selections) -> Result<(), String> {
+    fn save(
+        &self,
+        language: crate::language::Language,
+        state: &mut State,
+        selections: Selections,
+    ) -> Result<(), AppFailure> {
         if let Some(error) = &state.error {
             return Err(error.clone());
         }
@@ -146,21 +158,22 @@ impl WatchSession {
             .paths
             .config
             .as_deref()
-            .ok_or("設定の保存先を確認できませんでした")?;
+            .ok_or(AppFailure::ConfigLocation)?;
         let discovered = discover::log_dir(None, selections.log_dir.as_deref());
         let icons = self.paths.toast_icon_dir();
         for input in selections.log_dir.iter().chain(discovered.iter()) {
             check_output_paths(&self.paths, icons.as_deref(), input, true)?;
         }
-        WatchConfig::save_selections(config, selections.log_dir.as_deref(), selections.notify)
-            .map_err(|error| {
-                super::log_ui_failure_in(
-                    self.paths.app_log_dir.clone(),
-                    "設定の保存",
-                    error.kind(),
-                );
-                "設定を保存できませんでした。".to_owned()
-            })?;
+        WatchConfig::save_selections(
+            language,
+            config,
+            selections.log_dir.as_deref(),
+            selections.notify,
+        )
+        .map_err(|error| {
+            super::log_ui_failure_in(self.paths.app_log_dir.clone(), "設定の保存", error.kind());
+            AppFailure::ConfigSave
+        })?;
         state.selections = selections;
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
@@ -191,6 +204,31 @@ mod tests {
     use crate::watcher::Watcher;
 
     use super::*;
+
+    #[test]
+    fn stored_watcher_failure_renders_again_in_the_frame_language() {
+        use crate::language::Language;
+        let config = WatchConfig::default();
+        let state = DesktopState::new(&config);
+        state.lock().error = Some(AppFailure::WatchStart);
+        let cause = state.lock().error.clone().unwrap();
+        let japanese_log = cause.message(Language::Ja).into_owned();
+        assert_eq!(
+            cause.message(Language::En),
+            "Could not start reading the VIVE Hub logs."
+        );
+        assert_eq!(state.lock().error, Some(AppFailure::WatchStart));
+        assert_eq!(cause.message(Language::Ja), japanese_log);
+        let folder_error = AppFailure::WatchMissingLogs;
+        assert_eq!(
+            folder_error.message(Language::En),
+            "This folder contains no VIVE Hub logs.\nChoose another folder."
+        );
+        assert_ne!(
+            folder_error.message(Language::En),
+            folder_error.message(Language::Ja)
+        );
+    }
 
     #[test]
     fn failed_notification_save_keeps_the_saved_switch_then_recovers_without_losing_settings()
@@ -225,7 +263,11 @@ mod tests {
             // A directory cannot be read as a config file, even with elevated permissions.
             fs::rename(&path, &backup)?;
             fs::create_dir(&path)?;
-            assert!(session.set_notify(requested).is_err());
+            assert!(
+                session
+                    .set_notify(crate::language::Language::Ja, requested)
+                    .is_err()
+            );
             assert_eq!(session.notify(), saved_notify);
             assert_eq!(session.state.selections().notify, saved_notify);
             assert_eq!(fs::read_to_string(&backup)?, original);
@@ -242,7 +284,7 @@ mod tests {
 
             fs::remove_dir(&path)?;
             fs::rename(&backup, &path)?;
-            session.set_notify(requested)?;
+            session.set_notify(crate::language::Language::Ja, requested)?;
             assert_eq!(session.notify(), requested);
             assert_eq!(session.state.selections().notify, requested);
             let (saved, warning) = WatchConfig::read(Some(&path));
@@ -300,7 +342,11 @@ mod tests {
         let initial = Watcher::new(config).poll(&FsLogSource::from_optional(None), now, None);
         assert_eq!(initial.health, WatchHealth::NotFound);
         assert!(initial.display.pick_folder);
-        assert!(session.set_log_dir(logs.clone()).is_err());
+        assert!(
+            session
+                .set_log_dir(crate::language::Language::Ja, logs.clone())
+                .is_err()
+        );
         assert_eq!(fs::read_to_string(&path)?, "[watch]\npoll_ms = 750\n");
 
         let line = "[2026-11-27 12:00:00.000 +9 0x1 INFO OETServer::CheckHostIsStarted] [1] Host running state:2 to 2\n";
@@ -309,12 +355,12 @@ mod tests {
             .chain(line.encode_utf16().flat_map(u16::to_le_bytes))
             .collect::<Vec<_>>();
         fs::write(logs.join("ViveTrackerServer_20261127.txt"), bytes)?;
-        session.set_log_dir(logs.clone())?;
+        session.set_log_dir(crate::language::Language::Ja, logs.clone())?;
         let notify = NotifyConfig {
             steamvr: false,
             desktop: true,
         };
-        session.set_notify(notify)?;
+        session.set_notify(crate::language::Language::Ja, notify)?;
         let (saved, warning) = WatchConfig::read(Some(&path));
         assert_eq!(warning, None);
         assert_eq!(saved.log_dir.as_ref(), Some(&logs));

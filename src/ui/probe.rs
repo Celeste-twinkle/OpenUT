@@ -21,4 +21,5 @@ pub(super) fn run() -> Result<(), String> {
         },
         None,
     )
+    .map_err(|failure| failure.message(openut::language::Language::Ja).into_owned())
 }

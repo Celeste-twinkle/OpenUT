@@ -1,5 +1,6 @@
 //! Owns the read-only dongle handle independently of the output consumer.
 
+use crate::failure::Failure as AppFailure;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TrySendError};
 use std::thread;
@@ -20,9 +21,9 @@ pub(super) fn capture_prepared<State>(
     clock: impl Clock + Send,
     stop: &AtomicBool,
     on_overflow: impl FnMut(Stamp) + Send,
-    prepare: impl FnOnce() -> Result<State, String>,
-    consume: impl FnOnce(State, Receiver<CaptureItem>, &AtomicU64) -> Result<(), String>,
-) -> Result<(), String> {
+    prepare: impl FnOnce() -> Result<State, AppFailure>,
+    consume: impl FnOnce(State, Receiver<CaptureItem>, &AtomicU64) -> Result<(), AppFailure>,
+) -> Result<(), AppFailure> {
     let prepared = prepare()?;
     capture(source, clock, stop, on_overflow, |stream, dropped| {
         consume(prepared, stream, dropped)
@@ -34,8 +35,8 @@ pub(super) fn drain_after_stop(
     stop: &AtomicBool,
     stream: &Receiver<CaptureItem>,
     pending: Option<CaptureItem>,
-    mut record: impl FnMut(&CaptureItem) -> Result<(), String>,
-) -> Result<(), String> {
+    mut record: impl FnMut(&CaptureItem) -> Result<(), AppFailure>,
+) -> Result<(), AppFailure> {
     stop.store(true, Ordering::Relaxed);
     for item in pending.into_iter().chain(stream) {
         record(&item)?;
@@ -49,8 +50,8 @@ pub(super) fn capture(
     clock: impl Clock + Send,
     stop: &AtomicBool,
     mut on_overflow: impl FnMut(Stamp) + Send,
-    consume: impl FnOnce(Receiver<CaptureItem>, &AtomicU64) -> Result<(), String>,
-) -> Result<(), String> {
+    consume: impl FnOnce(Receiver<CaptureItem>, &AtomicU64) -> Result<(), AppFailure>,
+) -> Result<(), AppFailure> {
     let dropped = AtomicU64::new(0);
     let reader_dropped = &dropped;
     thread::scope(|scope| {
@@ -68,13 +69,11 @@ pub(super) fn capture(
                             SourceItem::Report(report) => CaptureItem::Report(report),
                             SourceItem::Idle(at) => CaptureItem::Idle(at),
                             SourceItem::Removed(_) => {
-                                result = Err("ドングルとの接続が切れました。".to_owned());
+                                result = Err(AppFailure::DongleRemoved);
                                 return false;
                             }
                             SourceItem::ReadError { os_code, .. } => {
-                                result = Err(format!(
-                                    "ドングルの読み取りに失敗しました（エラーコード {os_code}）。"
-                                ));
+                                result = Err(AppFailure::DongleRead { code: os_code });
                                 return false;
                             }
                         };
@@ -95,13 +94,13 @@ pub(super) fn capture(
                 );
                 result
             })
-            .map_err(|_| "ドングルの読み取りを開始できませんでした。".to_owned())?;
+            .map_err(|_| AppFailure::DongleReadStart)?;
         let request_stop = StopOnDrop(stop);
         let result = consume(stream, &dropped);
         drop(request_stop);
         let read_result = reader
             .join()
-            .unwrap_or_else(|_| Err("ドングルの読み取りが中断されました。".to_owned()));
+            .unwrap_or(Err(AppFailure::DongleReadInterrupted));
         // Keep the cause of a reader shutdown if the output also fails.
         read_result.and(result)
     })
@@ -176,6 +175,7 @@ mod tests {
         struct PacedReports {
             prepared: Arc<AtomicBool>,
             reports: Arc<AtomicUsize>,
+            consumed: Receiver<()>,
         }
 
         impl ReportSource for PacedReports {
@@ -184,12 +184,18 @@ mod tests {
                     self.prepared.load(Ordering::Acquire),
                     "read before consumer preparation"
                 );
-                if self.reports.load(Ordering::Relaxed) >= 400 {
+                let reports = self.reports.load(Ordering::Relaxed);
+                if reports >= 400 {
                     thread::sleep(Duration::from_millis(1));
                     return ReadOutcome::Idle;
                 }
-                // 400 reports per second, starting with the first read.
-                thread::sleep(Duration::from_micros(2500));
+                // Wait for reports 1..399 to be consumed; the clock supplies
+                // the 400 Hz cadence independently of thread scheduling.
+                if reports > 0 {
+                    self.consumed
+                        .recv_timeout(TIMEOUT)
+                        .expect("prior report consumed");
+                }
                 self.reports.fetch_add(1, Ordering::Relaxed);
                 ReadOutcome::Report(Vec::new())
             }
@@ -208,9 +214,11 @@ mod tests {
 
         let prepared = Arc::new(AtomicBool::new(false));
         let reports = Arc::new(AtomicUsize::new(0));
+        let (report_consumed, consumed) = mpsc::channel();
         let source = PacedReports {
             prepared: Arc::clone(&prepared),
             reports: Arc::clone(&reports),
+            consumed,
         };
         let stop = AtomicBool::new(false);
         capture_prepared(
@@ -232,6 +240,7 @@ mod tests {
                         panic!("expected a report")
                     };
                     assert_eq!(report.mono_us, index * 2500);
+                    report_consumed.send(()).unwrap();
                 }
                 stop.store(true, Ordering::Relaxed);
                 assert_eq!(dropped.load(Ordering::Relaxed), 0);
@@ -258,11 +267,14 @@ mod tests {
             SystemClock::new(),
             &AtomicBool::new(false),
             |_| {},
-            || Err::<(), _>("synthetic preparation failed".to_owned()),
+            || Err::<(), _>("synthetic preparation failed".into()),
             |(), _, _| panic!("consumer must not run after failed preparation"),
         )
         .unwrap_err();
-        assert_eq!(error, "synthetic preparation failed");
+        assert_eq!(
+            error.message(crate::language::Language::Ja),
+            "synthetic preparation failed"
+        );
         assert_eq!(reads.load(Ordering::Relaxed), 0);
         handle_closed.recv_timeout(TIMEOUT).unwrap();
     }
@@ -316,7 +328,7 @@ mod tests {
                             release: released,
                         }
                         .write_all(format!("progress at {at}").as_bytes())
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| AppFailure::Raw(error.to_string()))
                     },
                 )
             });
@@ -339,8 +351,11 @@ mod tests {
             release.send(()).unwrap();
             let error = runner.join().unwrap().unwrap_err();
             match fail_after {
-                Some(_) => assert!(error.contains("42")),
-                None => assert_eq!(error, "blocked output closed"),
+                Some(_) => assert!(error.message(crate::language::Language::Ja).contains("42")),
+                None => assert_eq!(
+                    error.message(crate::language::Language::Ja),
+                    "blocked output closed"
+                ),
             }
         }
     }
@@ -478,7 +493,7 @@ mod tests {
                     .write_all(b"progress")
                     .unwrap_err();
                     assert_eq!(dropped.load(Ordering::Relaxed), 2);
-                    Err(error.to_string())
+                    Err(error.to_string().into())
                 },
             )
         });
@@ -514,6 +529,13 @@ mod tests {
         assert!(!runner.is_finished());
 
         release.send(()).unwrap();
-        assert!(runner.join().unwrap().unwrap_err().contains("42"));
+        assert!(
+            runner
+                .join()
+                .unwrap()
+                .unwrap_err()
+                .message(crate::language::Language::Ja)
+                .contains("42")
+        );
     }
 }

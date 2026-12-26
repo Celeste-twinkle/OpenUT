@@ -1,3 +1,5 @@
+use openut::failure::Failure;
+use openut::language::Language;
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
@@ -35,7 +37,6 @@ const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
 pub(crate) const DESKTOP_USAGE: &str = "openut [--autostart] [--config FILE] | openut --log-watch";
 const RUN_USAGE: &str = "openut run [--config FILE]";
-const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けずに起動してください";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
@@ -125,20 +126,20 @@ pub(crate) fn is_desktop_arguments(first: Option<&std::ffi::OsStr>) -> bool {
 #[cfg(any(windows, test))]
 pub(crate) fn desktop_request(
     args: &mut Peekable<impl Iterator<Item = OsString>>,
-) -> Result<Option<DesktopRequest>, String> {
+) -> Result<Option<DesktopRequest>, Failure> {
     let desktop = is_desktop_arguments(args.peek().map(OsString::as_os_str));
     if !desktop {
         return Ok(None);
     }
     let flags: Vec<_> = args.collect();
     if flags.iter().any(|flag| flag == "--try") {
-        return Err(TRY_REMOVED.to_owned());
+        return Err(Failure::RemovedTry);
     }
     if flags.iter().any(|flag| flag == "--log-watch") {
         return if flags.len() == 1 {
             Ok(Some(DesktopRequest::LogWatch))
         } else {
-            Err(DESKTOP_USAGE.to_owned())
+            Err(Failure::Usage(DESKTOP_USAGE.to_owned()))
         };
     }
     let mut options = run::RunOptions {
@@ -153,11 +154,11 @@ pub(crate) fn desktop_request(
             Some("--config") if options.config_path.is_none() => {
                 options.config_path = Some(
                     run_value(flags.next())
-                        .map_err(|_| DESKTOP_USAGE.to_owned())?
+                        .map_err(|_| Failure::Usage(DESKTOP_USAGE.to_owned()))?
                         .into(),
                 );
             }
-            _ => return Err(DESKTOP_USAGE.to_owned()),
+            _ => return Err(Failure::Usage(DESKTOP_USAGE.to_owned())),
         }
     }
     Ok(Some(DesktopRequest::Integrated(options)))
@@ -170,7 +171,9 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
     }
     let result = match command.as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("anonymize") => run_anonymize(args),
-        Some("watch") => watcher::watch(args),
+        Some("watch") => {
+            watcher::watch(args).map_err(|failure| failure.message(Language::Ja).into_owned())
+        }
         Some("replay") => watcher::replay(args),
         Some("calib-replay") => run_calib_replay(args, &mut io::stdout().lock()),
         Some("calib-compare") => run_calib_compare(args, &mut io::stdout().lock()),
@@ -203,8 +206,11 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             _ => Err(UI_PROBE_USAGE.to_owned()),
         },
         Some("run") => {
-            return match parse_run(args)? {
-                Some(options) => dispatch_run(options),
+            return match parse_run(args)
+                .map_err(|failure| failure.message(Language::Ja).into_owned())?
+            {
+                Some(options) => dispatch_run(options)
+                    .map_err(|failure| failure.message(Language::Ja).into_owned()),
                 None => {
                     println!("{RUN_USAGE}");
                     Ok(0)
@@ -213,10 +219,8 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         }
         Some("driver") => run_driver(args),
         Some("installer") => return run_installer(args),
-        Some("--autostart") => {
-            Err("Windowsの起動時に起動する機能はWindowsで利用できます。".to_owned())
-        }
-        Some("--try") => Err(TRY_REMOVED.to_owned()),
+        Some("--autostart") => Err(Failure::WindowsAutostart.message(Language::Ja).into_owned()),
+        Some("--try") => Err(Failure::RemovedTry.message(Language::Ja).into_owned()),
         Some("--help" | "-h") | None => {
             println!(
                 "OpenUT {}\n{DESKTOP_USAGE}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}\n{CALIB_COMPARE_USAGE}",
@@ -249,13 +253,13 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
 #[derive(Debug)]
 pub(crate) struct CommandError {
     pub(crate) scene: openut::early_error::Scene,
-    pub(crate) line: String,
+    pub(crate) line: Failure,
 }
 
 #[cfg(any(windows, test))]
-pub(crate) fn argument_error(line: String) -> CommandError {
+pub(crate) fn argument_error(line: Failure) -> CommandError {
     CommandError {
-        scene: if line == TRY_REMOVED {
+        scene: if matches!(line, Failure::RemovedTry) {
             openut::early_error::Scene::RemovedTry
         } else {
             openut::early_error::Scene::Arguments
@@ -291,8 +295,23 @@ pub(crate) fn dispatch_checked(args: impl Iterator<Item = OsString>) -> Result<i
                     | "installer"
             ) || (name == "ui-probe" && cfg!(feature = "ui-probe"))
         });
-    dispatch(args.into_iter()).map_err(|line| CommandError {
-        scene: if line == TRY_REMOVED {
+    let mut arguments = args.into_iter();
+    let first = arguments.next();
+    let result = match first.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--try") => Err(Failure::RemovedTry),
+        Some("--autostart") => Err(Failure::WindowsAutostart),
+        Some("run") => parse_run(arguments).and_then(|options| match options {
+            Some(options) => dispatch_run(options),
+            None => {
+                println!("{RUN_USAGE}");
+                Ok(0)
+            }
+        }),
+        Some("watch") => watcher::watch(arguments).map(|()| 0),
+        _ => dispatch(first.into_iter().chain(arguments)).map_err(Failure::Raw),
+    };
+    result.map_err(|line| CommandError {
+        scene: if matches!(line, Failure::RemovedTry) {
             Scene::RemovedTry
         } else if subcommand {
             Scene::Subcommand
@@ -383,13 +402,13 @@ fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     Ok(())
 }
 
-fn dispatch_run(options: run::RunOptions) -> Result<i32, String> {
+fn dispatch_run(options: run::RunOptions) -> Result<i32, Failure> {
     // Desktop requests are handled by main's single-instance entry before CLI
     // dispatch. The explicit `run` subcommand only parses read-only options.
     run::run_with_options(options).map(|()| 0)
 }
 
-fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, String> {
+fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, Failure> {
     let mut args = args.peekable();
     if args
         .peek()
@@ -400,19 +419,19 @@ fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOpti
         return if args.next().is_none() {
             Ok(None)
         } else {
-            Err(RUN_USAGE.to_owned())
+            Err(Failure::Usage(RUN_USAGE.to_owned()))
         };
     }
     let mut options = run::RunOptions::default();
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--config") if options.config_path.is_none() => {
-                let path = run_value(args.next())?;
+                let path = run_value(args.next()).map_err(Failure::Usage)?;
                 options.config_path = Some(path.into());
             }
             Some("--record") if !options.record => options.record = true,
-            Some("--try") => return Err(TRY_REMOVED.to_owned()),
-            _ => return Err(RUN_USAGE.to_owned()),
+            Some("--try") => return Err(Failure::RemovedTry),
+            _ => return Err(Failure::Usage(RUN_USAGE.to_owned())),
         }
     }
     Ok(Some(options))
@@ -1139,6 +1158,8 @@ fn map_error(error: &io::Error) -> String {
 mod command_tests {
     use super::*;
 
+    const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けずに起動してください";
+
     #[test]
     fn motion_eval_routes_to_offline_evaluation_and_preserves_summary() {
         assert_eq!(
@@ -1163,8 +1184,18 @@ mod command_tests {
             error.scene,
             openut::early_error::Scene::Subcommand
         ));
-        assert!(!error.line.contains("synthetic-record-does-not-exist"));
-        assert!(error.line.contains("動きの記録を読めませんでした。"));
+        assert!(
+            !error
+                .line
+                .message(Language::Ja)
+                .contains("synthetic-record-does-not-exist")
+        );
+        assert!(
+            error
+                .line
+                .message(Language::Ja)
+                .contains("動きの記録を読めませんでした。")
+        );
     }
 
     #[test]
@@ -1489,7 +1520,12 @@ mod command_tests {
         ] {
             let error = dispatch_checked(args.into_iter().map(OsString::from)).unwrap_err();
             assert_eq!(error.scene, scene);
-            assert!(!error.line.contains("synthetic-private-missing-record"));
+            assert!(
+                !error
+                    .line
+                    .message(Language::Ja)
+                    .contains("synthetic-private-missing-record")
+            );
             let context = openut::early_error::Context {
                 scene: error.scene,
                 autostart: false,
@@ -1498,10 +1534,12 @@ mod command_tests {
                 updated: false,
             };
             assert_eq!(
-                openut::early_error::message(context, &error.line),
+                openut::early_error::message(Language::Ja, context, &error.line),
                 match scene {
-                    Scene::Arguments =>
-                        Some(format!("起動の引数が正しくありません\n{}", error.line)),
+                    Scene::Arguments => Some(format!(
+                        "起動の引数が正しくありません\n{}",
+                        error.line.message(Language::Ja)
+                    )),
                     Scene::RemovedTry => Some(TRY_REMOVED.to_owned()),
                     Scene::Subcommand => None,
                     Scene::Desktop => unreachable!(),
@@ -1585,7 +1623,9 @@ mod command_tests {
         ] {
             let mut args = input.into_iter().map(OsString::from).peekable();
             assert_eq!(
-                desktop_request(&mut args).err(),
+                desktop_request(&mut args)
+                    .err()
+                    .map(|failure| failure.message(Language::Ja).into_owned()),
                 Some(DESKTOP_USAGE.to_owned())
             );
         }
@@ -1605,7 +1645,9 @@ mod command_tests {
         ] {
             let mut args = input.into_iter().map(OsString::from).peekable();
             assert_eq!(
-                desktop_request(&mut args).err(),
+                desktop_request(&mut args)
+                    .err()
+                    .map(|failure| failure.message(Language::Ja).into_owned()),
                 Some(DESKTOP_USAGE.to_owned())
             );
         }
@@ -1645,7 +1687,9 @@ mod command_tests {
             vec!["--unknown"],
         ] {
             assert_eq!(
-                parse_run(input.into_iter().map(OsString::from)).err(),
+                parse_run(input.into_iter().map(OsString::from))
+                    .err()
+                    .map(|failure| failure.message(Language::Ja).into_owned()),
                 Some(RUN_USAGE.to_owned())
             );
         }
@@ -1661,7 +1705,9 @@ mod command_tests {
         ] {
             let mut args = input.into_iter().map(OsString::from).peekable();
             assert_eq!(
-                desktop_request(&mut args).err(),
+                desktop_request(&mut args)
+                    .err()
+                    .map(|failure| failure.message(Language::Ja).into_owned()),
                 Some(TRY_REMOVED.to_owned())
             );
         }
@@ -1671,7 +1717,9 @@ mod command_tests {
             vec!["--record", "--try", "K6"],
         ] {
             assert_eq!(
-                parse_run(input.into_iter().map(OsString::from)).err(),
+                parse_run(input.into_iter().map(OsString::from))
+                    .err()
+                    .map(|failure| failure.message(Language::Ja).into_owned()),
                 Some(TRY_REMOVED.to_owned())
             );
         }

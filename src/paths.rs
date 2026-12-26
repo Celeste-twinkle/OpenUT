@@ -74,16 +74,13 @@ pub enum TrackerNamesLoadNotice {
 }
 
 impl TrackerNamesLoadNotice {
-    pub fn message(self) -> &'static str {
+    pub fn message(self, language: crate::language::Language) -> &'static str {
+        use crate::text::message_box;
         match self {
-            Self::Busy => "OpenUTはすでに起動しています",
-            Self::Recreated => {
-                "トラッカーの名前の表が壊れているか、対応していない版です。元の表を退避し、新しい表を使います。"
-            }
-            Self::CorruptPreserved => {
-                "壊れているか、対応していない版のトラッカーの名前の表を退避できませんでした。元の表を残します。"
-            }
-            Self::ReadUnavailable => "トラッカーの名前の表を読み込めませんでした。",
+            Self::Busy => message_box::already_running(language),
+            Self::Recreated => message_box::names_recreated(language),
+            Self::CorruptPreserved => message_box::names_corrupt_preserved(language),
+            Self::ReadUnavailable => message_box::names_unreadable(language),
         }
     }
 }

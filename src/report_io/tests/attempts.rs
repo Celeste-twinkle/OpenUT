@@ -67,7 +67,7 @@ fn zip_rebuilds_current_attempts_and_replay_reads_the_same_values_including_afte
         "SYNTHETIC-PRIVATE-CALIBRATION",
     )
     .unwrap();
-    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     let entries = archive_entries(fs::read(result.path).unwrap());
     let saved: Vec<_> = entries
         .iter()
@@ -119,7 +119,7 @@ fn rejected_attempts_are_counted_without_exporting_private_names_or_parse_errors
         serde_json::from_slice(&fs::read(&old_version).unwrap()).unwrap();
     value["version"] = serde_json::json!(2);
     fs::write(&old_version, value.to_string()).unwrap();
-    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     let entries = archive_entries(fs::read(result.path).unwrap());
     assert!(
         entries
@@ -151,7 +151,7 @@ fn missing_and_empty_attempt_directories_preserve_the_existing_report_contents()
         if exists {
             fs::create_dir(directory.0.join("calibration-attempts")).unwrap();
         }
-        let result = create_report_with(request(&directory.0), |_| false).unwrap();
+        let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
         archives.push(archive_entries(fs::read(result.path).unwrap()));
     }
     assert_eq!(archives[0], archives[1]);
@@ -189,13 +189,19 @@ fn oversized_zip_removes_dongle_data_before_the_oldest_whole_attempt() {
     let mut expected = make();
     expected.omit_recording_for_size();
     assert!(expected.omit_oldest_attempt_for_size());
-    let limit = zip_bytes(&expected).unwrap().len();
+    let limit = zip_bytes(Language::Ja, &expected).unwrap().len();
     let mut bundle = make();
     let mut states = Vec::new();
-    let bytes = bundle_zip_with(&mut bundle, limit, report::RECORD_BYTES, |bundle| {
-        states.push((bundle.includes_recording, bundle.attempts.len()));
-        zip_bytes(bundle)
-    })
+    let bytes = bundle_zip_with(
+        Language::Ja,
+        &mut bundle,
+        limit,
+        report::RECORD_BYTES,
+        |_language, bundle| {
+            states.push((bundle.includes_recording, bundle.attempts.len()));
+            zip_bytes(Language::Ja, bundle)
+        },
+    )
     .unwrap();
     assert!(bytes.len() <= limit);
     assert_eq!(
@@ -233,7 +239,7 @@ fn a_private_inventory_failure_also_omits_attempts_without_exporting_the_private
         "SYNTHETIC-PRIVATE-INVALID-TABLE",
     )
     .unwrap();
-    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     let entries = archive_entries(fs::read(result.path).unwrap());
     assert!(
         entries

@@ -126,7 +126,7 @@ fn readme_lists_each_start_outcome_and_after_presence_and_omission_count() {
         selection,
     )
     .unwrap();
-    let text = bundle.readme();
+    let text = bundle.readme(Language::Ja);
     assert!(text.contains("の開始日時（UTC）: 2026-12-06 00:00:00\n"));
     assert!(text.contains("の終了状態: 完了\n"));
     assert!(text.contains("の終了状態: 取り消し\n"));

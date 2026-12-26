@@ -959,7 +959,9 @@ mod tests {
             known_values: crate::report::KnownValues::default(),
             now_ms: (NOW * 1_000) as i64,
         };
-        let result = crate::report_io::create_report_with(request, |_| false).unwrap();
+        let result =
+            crate::report_io::create_report_with(crate::language::Language::Ja, request, |_| false)
+                .unwrap();
         let mut archive =
             zip::ZipArchive::new(Cursor::new(fs::read(result.path).unwrap())).unwrap();
         assert!(archive.len() >= 3);

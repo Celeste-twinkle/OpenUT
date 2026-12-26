@@ -1,3 +1,4 @@
+use openut::failure::Failure as AppFailure;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,12 +16,12 @@ pub(in crate::ui) fn bold_family() -> FontFamily {
     FontFamily::Name(BOLD.into())
 }
 
-pub(super) fn load() -> Result<FontDefinitions, String> {
+pub(super) fn load() -> Result<FontDefinitions, AppFailure> {
     let windows = env::var_os("WINDIR")
         .filter(|path| !path.is_empty())
         .or_else(|| env::var_os("SystemRoot").filter(|path| !path.is_empty()))
         .map(PathBuf::from)
-        .ok_or_else(|| "Windowsのフォントのフォルダーが見つかりません。".to_owned())?;
+        .ok_or(AppFailure::WindowsFontFolder)?;
     let folder = windows.join("Fonts");
     let (regular, bold) = [
         ("yugothm.ttc", Some("yugothb.ttc"), "Yu Gothic UI"),
@@ -36,10 +37,7 @@ pub(super) fn load() -> Result<FontDefinitions, String> {
         };
         Some((regular, bold))
     })
-    .ok_or_else(|| {
-        "表示に使うフォント（Yu Gothic UI、Meiryo UI、MS Gothic）がどれも見つかりません。"
-            .to_owned()
-    })?;
+    .ok_or(AppFailure::WindowsFontMissing)?;
 
     let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert(REGULAR.into(), Arc::new(regular));
