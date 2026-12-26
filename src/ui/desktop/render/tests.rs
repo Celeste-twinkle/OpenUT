@@ -1330,6 +1330,13 @@ fn native_japanese_fonts_wrap_serials_from_the_tail_and_firmware_at_periods() {
 #[test]
 fn lg5_button_measurement_preserves_japanese_and_expands_other_languages_to_the_left() {
     let context = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+    fonts
+        .families
+        .insert(crate::ui::desktop::fonts::bold_family(), regular);
+    context.set_fonts(fonts);
+    context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
     let _ = context.run_ui(egui::RawInput::default(), |ui| {
         let text = "A deliberately long button label";
         let measured = ui
@@ -1359,6 +1366,13 @@ fn lg5_button_measurement_preserves_japanese_and_expands_other_languages_to_the_
 #[test]
 fn lg5_long_english_dialogs_expand_vertically_without_losing_words() {
     let context = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+    fonts
+        .families
+        .insert(crate::ui::desktop::fonts::bold_family(), regular);
+    context.set_fonts(fonts);
+    context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
     let _ = context.run_ui(egui::RawInput::default(), |ui| {
         ui.set_width(392.0);
         let text="A longer dialog heading which needs several lines while preserving every word and the complete instruction";

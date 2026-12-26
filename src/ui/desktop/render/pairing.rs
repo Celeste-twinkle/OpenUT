@@ -1479,6 +1479,13 @@ mod lg5_layout_tests {
         let text = "A deliberately long confirmation button";
         for language in Language::ALL {
             let context = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+            fonts
+                .families
+                .insert(crate::ui::desktop::fonts::bold_family(), regular);
+            context.set_fonts(fonts);
+            context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
             let mut right = 0.0;
             let output = context.run_ui(
                 egui::RawInput {
