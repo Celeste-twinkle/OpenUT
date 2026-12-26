@@ -1330,12 +1330,9 @@ fn native_japanese_fonts_wrap_serials_from_the_tail_and_firmware_at_periods() {
 #[test]
 fn lg5_button_measurement_preserves_japanese_and_expands_other_languages_to_the_left() {
     let context = egui::Context::default();
-    let mut fonts = egui::FontDefinitions::default();
-    let regular = fonts.families[&egui::FontFamily::Proportional].clone();
-    fonts
-        .families
-        .insert(crate::ui::desktop::fonts::bold_family(), regular);
-    context.set_fonts(fonts);
+    context.set_fonts(
+        crate::ui::desktop::fonts::load_for(Language::Ja).expect("Windows Japanese UI fonts"),
+    );
     context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
     let _ = context.run_ui(egui::RawInput::default(), |ui| {
         let text = "A deliberately long button label";
@@ -1366,12 +1363,9 @@ fn lg5_button_measurement_preserves_japanese_and_expands_other_languages_to_the_
 #[test]
 fn lg5_long_english_dialogs_expand_vertically_without_losing_words() {
     let context = egui::Context::default();
-    let mut fonts = egui::FontDefinitions::default();
-    let regular = fonts.families[&egui::FontFamily::Proportional].clone();
-    fonts
-        .families
-        .insert(crate::ui::desktop::fonts::bold_family(), regular);
-    context.set_fonts(fonts);
+    context.set_fonts(
+        crate::ui::desktop::fonts::load_for(Language::Ja).expect("Windows Japanese UI fonts"),
+    );
     context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
     let _ = context.run_ui(egui::RawInput::default(), |ui| {
         ui.set_width(392.0);
@@ -1395,6 +1389,10 @@ fn lg5_actual_narrow_dialog_labels_do_not_rewrap_indivisible_spans() {
         (Language::ZhHant, "A1234567890"),
     ] {
         let context = egui::Context::default();
+        context.set_fonts(
+            crate::ui::desktop::fonts::load_for(Language::Ja).expect("Windows Japanese UI fonts"),
+        );
+        context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
         let output = context.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(20.0);
             dialog_label(ui, language, text, 14.0, false, INK, None);
