@@ -1,6 +1,6 @@
 # ドキュメント担当のクラウド実行（docs-agent）
 
-ドキュメント担当（Gemini 4 Hydrogen。D-84）を、GitHub Actions から Gemini API の Antigravity agent で動かし、書いたものを PR にする仕組みの設計。最終更新: 2026-12-04（#474。DA-6 の片づけを反映し、旧ランナーの手順は削除前の記録を指すようにした）。その前は 2026-12-03（#342。最初の版。PR #345 のレビュー〔1 回目〕の指摘で、6.5 の 2 の閉じる言葉の認識の範囲を、全角のコロン・全角の空白・改行を含め、`handoff.mjs` の `closingIssues` を含む形にし、6.5 の 6〔PR の説明の最後の確かめ〕を足した）。
+ドキュメント担当（Gemini 4 Hydrogen。D-84）を、GitHub Actions から Gemini API の Antigravity agent で動かし、書いたものを PR にする仕組みの設計。最終更新: 2026-12-27（#1270。モデルを 1 か所で選ぶ形と、別のモデルを 1 回だけ試す方法〔4.5〕を足し、トークンの上限の数え方〔7 章〕を公式の説明に合わせた）。その前は 2026-12-04（#474。DA-6 の片づけを反映し、旧ランナーの手順は削除前の記録を指すようにした）。その前は 2026-12-03（#342。最初の版。PR #345 のレビュー〔1 回目〕の指摘で、6.5 の 2 の閉じる言葉の認識の範囲を、全角のコロン・全角の空白・改行を含め、`handoff.mjs` の `closingIssues` を含む形にし、6.5 の 6〔PR の説明の最後の確かめ〕を足した）。
 
 検証（#280、#291。`.github/workflows/docs-agent-probe.yml`。DA-6 で削除済み）で、次が分かっている（#280 と #224 の 12/3 11:04 のコメント）。この設計は、その結果の上に立つ。
 
@@ -139,7 +139,7 @@ agent のジョブが持つ秘密は `GEMINI_API_KEY` だけ（`GITHUB_TOKEN` �
 | 欄 | 値 |
 |---|---|
 | `agent` | `antigravity-preview-09-2026` |
-| `agent_config` | `{ type: 'antigravity', model: 'gemini-4-hydrogen', max_total_tokens: 800000 }`（思考量は付けない。D-116） |
+| `agent_config` | `{ type: 'antigravity', model: <モデル ID>, max_total_tokens: 800000 }`（モデル ID は 4.5。いまは `gemini-4-hydrogen`。思考量は付けない。D-116） |
 | `tools` | `[{ type: 'code_execution' }]`（Google 検索は使わない。無料枠では使えない） |
 | `background` | `true` |
 | `environment` | `{ type: 'remote', network: 'disabled', sources: [...] }`（下の表） |
@@ -183,6 +183,43 @@ agent のジョブが持つ秘密は `GEMINI_API_KEY` だけ（`GITHUB_TOKEN` �
 - 終わったら、どの場合もサンドボックスを消す（`DELETE environments/<id>`）。消せなければ記録に書く（7 日で消える）。
 - agent のジョブがジョブの時間の上限で止められたときは、サーバーの側のエージェントは止まらないことがある。30 分の待ちがジョブの上限（45 分）より短いので、ふつうは起きない。
 
+### 4.5 モデルを選ぶ、試す、替える
+
+モデルは `docs-agent-lib.mjs` の 2 つの定数で決める。
+
+- `MODELS`: 使ってよいモデルの ID と表示名の一覧。いまは `gemini-4-hydrogen`（Gemini 4 Hydrogen）と `gemini-helium`（Gemini Helium）。
+- `MODEL`: ふだん使うモデルの ID。いまは `gemini-4-hydrogen`。
+
+使ったモデルは `result.json` の `model` に残り、結果のコメントと PR の説明の実行の行に出る。コミット、PR の説明、コメントの担当名には、その回に使ったモデルの表示名が入る。`handoff.mjs` は担当名のかっこの中を読まないので、モデルの名前が違う PR やコメントが残っていても、担当の判定は変わらない。
+
+**Helium が Antigravity agent で動くかは、未確認**（#1270、D-391。2026-12-27 に設計担当が公式の文書を読んだ）。
+
+- Antigravity agent のページ（https://aistudio.google.com/docs/antigravity-agent の「Model selection」）は、`agent_config.model` に指定できる値を 6 つ挙げていて、`gemini-helium` はその中にない。
+- 変更履歴（https://aistudio.google.com/docs/changelog の 2026-12-18）は、Helium を無料枠と Interactions API で使えると書いているが、Antigravity agent には触れていない。
+- Interactions API のリファレンス（https://aistudio.google.com/api-reference/interactions-api ）の `model` の一覧にも、Helium はまだない。文書の更新が遅れている可能性があるので、一覧にないことだけでは使えないと決めない。
+
+そこで、ふだんのモデルを変える前に、1 件の Issue で試す。
+
+**試す**: ドキュメント担当に渡す Issue の本文に、次の 1 行を書く（行の頭から。前後に文を足さない）。
+
+```
+試すモデル: gemini-helium
+```
+
+- 使うのは、その Issue の **1 回目の試行だけ**。失敗すると、2 回目からは `MODEL` のモデルで動く（7 章の「試し直す」）。試しに失敗しても、文書の仕事は止まらない。
+- 読むのは、オーナーのアカウントが作った Issue の本文だけ。コメントと PR の本文は読まない。`MODELS` にない ID は使わず、`MODEL` のモデルで動く。
+- 結果の読み方:
+  - `pr`: 動いた。実行の URL、かかった時間、トークンが結果のコメントに出る。指定したモデルが黙って別のモデルに替わっていないかは、成果物の `response.json` にモデルの ID があれば、それで確認する（応答にモデルの ID が入るかは未確認）。
+  - `api_error` で HTTP 400 か 404 が出て、エラーの文がモデルの指定を理由にしている: 使えない。HTTP の番号とエラーの文が結果のコメントに出る。
+  - そのほか（`rate_limited`、`cancelled`、`timeout` など）: 使えるかは決まらない。別の Issue で、もう一度試す。
+
+**替える**: 試しの結果が `pr` なら、設計担当が PR で次を直す。
+
+1. `MODEL` の 1 行。`MODELS` には、戻せるように前のモデルを残す。
+2. 表記: この文書、`localization.md` の 9.1、`docs/project/roles/docs.md`、`docs/project/roles/README.md` の 2.1、`docs/project/roles/claude-runner.md`、`docs/project/OPERATING.md`。
+
+**戻す**: 替えたあとに 400 か 404 が出たとき、または `incomplete`・`timeout`・`cancelled` が替える前より増えたときは、PM の判断で、上の 1 と 2 を元に戻す PR を出す。main に入った次の回から、前のモデルで動く。急ぐ文書は、PR を待たずに、Issue に `試すモデル: gemini-4-hydrogen` と書けば、1 回目を Hydrogen で動かせる。
+
 ## 5. 取り出しと検査（agent）
 
 状態が `completed` のときだけ行う。
@@ -216,7 +253,7 @@ agent のジョブが持つ秘密は `GEMINI_API_KEY` だけ（`GITHUB_TOKEN` �
 
 1. 範囲の追加と変更のファイルごとに blob（`POST /git/blobs`。`encoding: utf-8`）。
 2. tree（`POST /git/trees`。`base_tree` は起点のコミットの tree）。項目は範囲のパスだけ: 追加と変更は `mode: 100644`・`type: blob`・`sha`、削除は `sha: null`。**範囲の外のパスを 1 つでも含む tree は、作らずに失敗する**（コードで確かめ、テストで確かめる）。
-3. commit（`POST /git/commits`）。親は起点のコミット 1 つ。メッセージは、Issue なら `docs: <Issue の題> (#<Issue>)`、PR なら `docs: レビューの指摘に対応 (#<PR>)`。本文に `Role: ドキュメント担当 (Gemini 4 Hydrogen)` と実行の URL。
+3. commit（`POST /git/commits`）。親は起点のコミット 1 つ。メッセージは、Issue なら `docs: <Issue の題> (#<Issue>)`、PR なら `docs: レビューの指摘に対応 (#<PR>)`。本文に `Role: ドキュメント担当 (<モデルの表示名>)`（4.5）と実行の URL。
 4. ref:
    - Issue: `POST /git/refs` で `refs/heads/docs/issue-<Issue>` を作る。すでにあれば（前の回の残り）、`docs/issue-<Issue>-<run_number>`。
    - PR: `PATCH /git/refs/heads/<head のブランチ>`（`force: false`）。head が起点から動いていれば（ほかのプッシュ）GitHub が断るので、失敗（`publish_error`）。
@@ -249,8 +286,8 @@ Closes #<Issue>
 ## 次の担当へ
 - レビュー担当: `docs/project/roles/docs.md` の書き方の決まり、確かめていない機能を使えるものとして書いていないか、個人の情報、範囲（`README.md` と `docs/guide/` だけ）を見てください。
 
-担当: ドキュメント担当 (Gemini 4 Hydrogen)
-実行: <実行の URL>（<かかった時間>、<トークンの合計>）。Gemini API の Antigravity agent で書いた（`docs/design/docs-agent.md`）。
+担当: ドキュメント担当 (<モデルの表示名>)
+実行: <実行の URL>（<かかった時間>、<トークンの合計>、<モデル ID>）。Gemini API の Antigravity agent で書いた（`docs/design/docs-agent.md`）。
 ```
 
 `pr.md` がないか、節がないときは、その節を「（エージェントが書かなかった）」にする。
@@ -279,7 +316,7 @@ Closes #<Issue>
 — ドキュメント担当の起動のしくみ（GitHub Actions。docs/design/docs-agent.md）
 ```
 
-結果のコメントの末尾は、エージェントの文を含むものは `— ドキュメント担当 (Gemini 4 Hydrogen)`、仕組みの文だけのもの（失敗、扱わないもの、`deferred`）は `— ドキュメント担当の起動のしくみ（GitHub Actions。docs/design/docs-agent.md）`。どの結果のコメントにも、実行の URL と、かかった時間とトークン（呼んだ回だけ）を書く。
+結果のコメントの末尾は、エージェントの文を含むものは `— ドキュメント担当 (<モデルの表示名>)`（4.5）、仕組みの文だけのもの（失敗、扱わないもの、`deferred`）は `— ドキュメント担当の起動のしくみ（GitHub Actions。docs/design/docs-agent.md）`。どの結果のコメントにも、実行の URL と、かかった時間、トークン、モデル ID（呼んだ回だけ）を書く。
 
 ### 6.5 エージェントの文の無害化
 
@@ -318,7 +355,7 @@ Closes #<Issue>
 | `secret` | 取り出したものに秘密の形があった | 秘密の形が見つかったので、何も残していません（どこに、何の形があったかは、どこにも書かない） | **`role:pm`**（PM は、その回の要求とサンドボックスの扱いを見直す。続くなら `PAUSED` にして `needs-human`） |
 | `partial` | GitHub への書き込みが途中で止まった（ref や PR はできたが、ラベルかコメントが書けなかった） | できたこと（PR の番号）と、できなかったこと | **`role:pm`**（PM がラベルを直す） |
 
-`max_total_tokens` の上限はキャッシュを除いた値（`total_tokens − total_cached_tokens`）に掛かる。これは2026-12-06 の 6 回の実行の `result.json` からの推定（#669。D-269）。#669 に記録された確認結果では公式の Interactions API の文書に数え方の説明はない。40 万の上限で止まった 3 回は、キャッシュを除いた値がどれも 40 万を超え、書き終えた 3 回は 40 万より少なかった。
+`max_total_tokens` の上限はキャッシュを除いた値（`total_tokens − total_cached_tokens`）に掛かる。上限はモデルの手順の区切りごとに確かめられるので、最後の 1 手順の分だけ超えることがある（公式の Antigravity agent のページの「Budget controls」。2026-12-27 に読んだ）。2026-12-06 の 6 回の実行の `result.json` も、この説明と合う（#669。D-269）。40 万の上限で止まった 3 回は、キャッシュを除いた値がどれも 40 万を超え、書き終えた 3 回は 40 万より少なかった。
 
 | 実行 | 対象 | 結果 | 合計 | キャッシュ | キャッシュを除く | 秒 |
 |---|---|---|---|---|---|---|
@@ -331,7 +368,7 @@ Closes #<Issue>
 
 結果のコメントには合計、キャッシュを除いた値、上限を表示する（例: `トークン 760,871（キャッシュを除くと 455,044。上限 800,000）`）。`usage` がないときや、キャッシュを除いた値を計算できないときは、従来の合計だけの表示にする。合計も不明なら「トークン 不明」とする。無料枠の回数の上限（429）が出たら、PM が 3.3 の「1 日の上限」を下げる。
 
-- **試し直す**: ラベル（`role:docs`）をそのままにし、コメントに「<k>/3 回目。30 分以上あけて、もう一度試します」と書く。次の `schedule` の回（1 時間ごと）か、ほかの起動の回の gate が、3.3 の 3 の間をあけて拾う。
+- **試し直す**: ラベル（`role:docs`）をそのままにし、コメントに「<k>/3 回目。30 分以上あけて、もう一度試します」と書く。次の `schedule` の回（1 時間ごと）か、ほかの起動の回の gate が、3.3 の 3 の間をあけて拾う。1 回目で別のモデルを試していたときは、次の回から `MODEL` のモデルに戻ることも書く（4.5）。
 - **3 回目**: 試し直すものでも、その対象の 3 回目の失敗なら、`role:docs` を外して `role:pm` を付け、コメントに 3 回の結果（印の結果と実行の URL）を並べる（`handback` の印）。gate が 3.3 の 1 で見つけたときも同じ。PM は原因を見て、`role:docs` を付け直す（もう 3 回まで試せる）か、Issue を書き直すか、オーナーに聞く。
 - publish のジョブそのものが落ちたとき（例外）は、最後の手順（`if: failure()`）で、トークンが作れれば `publish_error` か `partial` のコメントを書く。それも書けなければ、次の gate が `lost` として拾う。
 - **Actions そのものが動かないとき**（障害、`schedule` の間引き）と、**アプリのトークンが作れないとき**（鍵の誤り。start が毎回失敗し、何も書けない）は、この仕組みの中では知らせられない。PM の定期の回で見る（10.4 の `pm.md` の案: `role:docs` が付いて 6 時間たっても、ドキュメント担当のアプリのコメントがないもの）。
@@ -435,3 +472,4 @@ DA-3 と DA-4 が main に入ってから入れる。
 4. 2 回目の `cancelled` の原因（分からないまま）。3 回のうち 1 回の割合で起きるなら、1 件に 3 回の試行で、ほぼ通る見込み（1/27 で `role:pm` に戻る）。
 5. 無料枠の回数の上限（429 が出るまで分からない）。
 6. Antigravity agent はプレビューで、名前（`antigravity-preview-09-2026`）と API の形が変わることがある。変わったら、作成が 400 か 404 になり、3 回で `role:pm` に戻る。
+7. Antigravity agent が `gemini-helium` で動くか（4.5。#1270）。公式の一覧にないので、1 件の Issue で試して確認する。トークンの上限（80 万）は変えない（D-391）。公式の説明では、数え方にモデルごとの違いがない。試した回のトークンを見て、足りなければ PM が見直す。

@@ -1402,6 +1402,10 @@ test('the original role follows a trusted explicit declaration and survives late
   assert.equal(originalRole({ ...pr, body: '担当: PM' }, [forged, bot], infrastructure, OWNER), 'role:impl');
   assert.equal(originalRole({ ...pr, user: { login: 'stranger' } }, [bot], infrastructure, OWNER), null);
   assert.equal(originalRole({ ...pr, body: '担当: role:impl\n担当: 未知の担当' }, [], infrastructure, OWNER), 'role:pm');
+  // The name of the model in a signature changes over time and never decides the role.
+  for (const model of ['Gemini 4 Hydrogen', 'Gemini Helium']) {
+    assert.equal(originalRole({ ...pr, body: `担当: ドキュメント担当 (${model})` }, [], infrastructure, OWNER), 'role:docs');
+  }
 });
 
 test('three infrastructure PRs by the implementer stop backlog release, including a persisted author role', async () => {

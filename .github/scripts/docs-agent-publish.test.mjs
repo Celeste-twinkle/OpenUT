@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { planGate, LOST_MS } from './docs-agent-gate.mjs';
-import { parseMarkers } from './docs-agent-lib.mjs';
+import { agentName, MODEL, MODELS, parseMarkers } from './docs-agent-lib.mjs';
 import { WAIT_MS } from './docs-agent-run.mjs';
 import { closingIssues } from './handoff.mjs';
 import { runStart, runPublish, runPublishCli } from './docs-agent-publish.mjs';
@@ -199,6 +199,36 @@ test('missing or invalid usage keeps a safe total-only display without guessing 
   }
 });
 
+test('the commit, PR and comments name the model that did the work', async (t) => {
+  for (const [id, name] of Object.entries(MODELS)) {
+    const f = fixture(t, { result: { model: id } });
+    assert.equal((await f.publish()).outcome, 'pr');
+    const sent = (path) => f.state.writes.find((call) => call.method === 'POST' && call.path === path).body;
+    const texts = [sent('/git/commits').message, sent('/pulls').body, comments(f).at(-1).body.body];
+    for (const text of texts) {
+      assert.ok(text.includes(`ドキュメント担当 (${name})`), text);
+      for (const absent of Object.values(MODELS).filter((entry) => entry !== name)) assert.equal(text.includes(absent), false);
+    }
+    for (const text of texts.slice(1)) assert.ok(text.includes(`（2.0 秒、トークン 1000、モデル ${id}）`), text);
+  }
+  const unknown = fixture(t, { result: { model: 'gemini-unlisted' } });
+  assert.equal((await unknown.publish()).outcome, 'invalid_output');
+  assert.equal(unknown.state.writes.length, 0);
+});
+
+test('a failed trial keeps the label and says that the ordinary model runs next', async (t) => {
+  const other = Object.keys(MODELS).find((id) => id !== MODEL);
+  for (const [model, attempt, next] of [[other, 1, true], [MODEL, 1, false], [MODEL, 3, false]]) {
+    const f = fixture(t, { outcome: 'api_error', changes: [], attempt, result: { model, message: 'HTTP 400: synthetic unsupported model' } });
+    assert.equal((await f.publish()).outcome, 'api_error');
+    const body = comments(f).at(-1).body.body;
+    assert.match(body, /HTTP 400: synthetic unsupported model/);
+    assert.ok(body.includes(`モデル ${model}）`), body);
+    assert.equal(body.includes(`次は ${MODEL} で動かします。`), next);
+    assert.equal(f.state.labels.get(55).has('role:docs'), attempt < 3);
+  }
+});
+
 test('zero and fully cached usage are valid token counts', async (t) => {
   for (const [total, expected] of [[0, '0'], [1000, '1,000']]) {
     const f = fixture(t, { result: { usage: { total_tokens: total, total_cached_tokens: total } } });
@@ -378,7 +408,7 @@ test('publication pins the tree and parent and writes only documentation blobs',
   assert.ok(blobs.every((call) => call.body.encoding === 'utf-8'));
   const commit = f.state.writes.find((call) => call.path === '/git/commits');
   assert.deepEqual(commit.body.parents, [SHA]);
-  assert.match(commit.body.message, /Role: ドキュメント担当 \(Gemini 4 Hydrogen\)/);
+  assert.ok(commit.body.message.includes(`Role: ${agentName()}\n`));
   assert.match(commit.body.message, /actions\/runs\/356001/);
   assert.deepEqual(f.state.writes.find((call) => call.path === '/git/refs').body,
     { ref: 'refs/heads/docs/issue-55', sha: COMMIT });
@@ -450,7 +480,7 @@ test('final assembled prose respects the publication limits and retains trusted 
     assert.ok(body.length <= 30_000, `assembled comment has ${body.length} characters`);
     assert.match(body, /省略/);
     assert.match(body, new RegExp(`outcome=${options.outcome} -->`));
-    assert.match(body, /— ドキュメント担当 \(Gemini 4 Hydrogen\)/);
+    assert.ok(body.includes(`— ${agentName()}`));
   }
 });
 
@@ -468,7 +498,7 @@ test('success comments and labels follow the recoverable ordering table', async 
       ['POST', '/issues/56/comments'], ['DELETE', '/issues/56/labels/role%3Adocs'], ['POST', '/issues/56/labels'],
     ]);
     assert.deepEqual(markerEntries(f).filter((entry) => entry.kind === 'result'), [{ kind: 'result', run: RUN, outcome }]);
-    assert.match(comments(f).at(-1).body.body, /— ドキュメント担当 \(Gemini 4 Hydrogen\)/);
+    assert.ok(comments(f).at(-1).body.body.includes(`— ${agentName()}`));
   }
   const f = fixture(t, { kind: 'pr', outcome: 'answered', changes: [] });
   assert.equal((await f.publish()).outcome, 'answered');
@@ -563,7 +593,7 @@ test('failure outcomes keep retry labels or hand back to PM with their own resul
       assert.match(body, new RegExp(`outcome=${outcome} -->`));
       assert.match(body, /actions\/runs\/356001/);
       assert.match(body, gist[outcome], outcome);
-      assert.match(body, outcome === 'no_change' ? /ドキュメント担当 \(Gemini 4 Hydrogen\)/ : /起動のしくみ/);
+      assert.ok(body.includes(outcome === 'no_change' ? agentName() : '起動のしくみ'));
       assert.equal(treeWrites(f).length, 0);
       if (retry.includes(outcome)) {
         assert.deepEqual(labelWrites(f), [], outcome);

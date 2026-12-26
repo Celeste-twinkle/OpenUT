@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
-import { API_ORIGIN, createApi } from './docs-agent-lib.mjs';
+import { API_ORIGIN, createApi, MODEL, MODELS } from './docs-agent-lib.mjs';
 import { INLINE_FILE_BYTES, INLINE_TOTAL_BYTES, REQUEST_BYTES, FILE_BYTES, OUTPUT_BYTES,
   WAIT_MS, runAgent, runAgentCli } from './docs-agent-run.mjs';
 
@@ -48,7 +48,7 @@ function fixture(t, options = {}) {
   const kind = options.kind ?? 'issue';
   const number = kind === 'pr' ? 56 : 55;
   const gate = { repo: REPO, selected: { kind, number, baseSha: SHA,
-    headBranch: kind === 'pr' ? 'docs/issue-77' : null, attempt: 1 }, remaining: false };
+    headBranch: kind === 'pr' ? 'docs/issue-77' : null, attempt: options.attempt ?? 1 }, remaining: false };
   const baseFiles = options.baseFiles ?? new Map(BASE);
   const work = options.work ?? new Map(WORK);
   const outputs = options.outputs ?? new Map([
@@ -58,7 +58,7 @@ function fixture(t, options = {}) {
   ]);
   const state = { now: START, calls: [], ghCalls: [], created: [], polls: 0, deleted: [], cancelled: [], sleeps: [] };
   const target = { number, title: 'Synthetic documentation request',
-    body: kind === 'pr' ? 'Closes #77\nSynthetic revision request.' : 'SYNTHETIC-ISSUE-INSTRUCTIONS',
+    body: options.body ?? (kind === 'pr' ? 'Closes #77\nSynthetic revision request.' : 'SYNTHETIC-ISSUE-INSTRUCTIONS'),
     user: { login: kind === 'pr' ? BOT : OWNER },
     created_at: '2026-12-03T00:00:00.000Z',
     head: { sha: SHA, ref: 'docs/issue-77', repo: { full_name: REPO } },
@@ -181,7 +181,7 @@ test('the production request pins the base, separates owner text, and puts its k
   assert.equal(f.state.created.length, 1);
   const request = f.state.created[0];
   assert.equal(request.agent, 'antigravity-preview-09-2026');
-  assert.deepEqual(request.agent_config, { type: 'antigravity', model: 'gemini-4-hydrogen', max_total_tokens: 800000 });
+  assert.deepEqual(request.agent_config, { type: 'antigravity', model: MODEL, max_total_tokens: 800000 });
   assert.equal(WAIT_MS, 30 * 60_000);
   assert.deepEqual(request.tools, [{ type: 'code_execution' }]);
   assert.equal(request.background, true);
@@ -209,6 +209,38 @@ test('the production request pins the base, separates owner text, and puts its k
   assert.equal(readFileSync(join(f.outDir, 'response.json'), 'utf8').includes('BASE_SOURCE_TAG'), false);
   assert.equal(f.content().toLowerCase().includes(KEY), false);
   assert.equal(readFileSync(f.summaryPath, 'utf8').toLowerCase().includes(KEY), false);
+});
+
+test('a model line in the owner Issue applies to the first attempt only', async (t) => {
+  const other = Object.keys(MODELS).find((id) => id !== MODEL);
+  const line = `担当: role:docs\r\n試すモデル: ${other}\r\n\r\nWrite the guide.`;
+  for (const [name, options, expected] of [
+    ['first attempt', { body: line }, other],
+    ['second attempt', { body: line, attempt: 2 }, MODEL],
+    ['revision of a PR', { kind: 'pr', body: `Closes #77\n${line}` }, MODEL],
+    ['unknown model', { body: '試すモデル: gemini-unlisted' }, MODEL],
+    ['model named in a comment', { comments: [{ user: { login: OWNER }, body: `試すモデル: ${other}`,
+      created_at: '2026-12-03T02:00:00.000Z' }] }, MODEL],
+  ]) {
+    await t.test(name, async (t) => {
+      const f = fixture(t, options);
+      const result = await f.run();
+      assert.deepEqual(f.state.created.map((request) => request.agent_config.model), [expected]);
+      assert.equal(result.model, expected);
+    });
+  }
+});
+
+test('a refused model reports the HTTP status and message, and is not created twice', async (t) => {
+  const other = Object.keys(MODELS).find((id) => id !== MODEL);
+  for (const status of [400, 404]) {
+    const f = fixture(t, { body: `試すモデル: ${other}`, createStatuses: [status], createErrorMessage: 'synthetic unsupported model' });
+    const result = await f.run();
+    assert.equal(result.outcome, 'api_error');
+    assert.equal(result.model, other);
+    assert.match(result.message, new RegExp(`HTTP ${status}: .*synthetic unsupported model`));
+    assert.equal(f.state.created.length, 1);
+  }
 });
 
 test('the runner accepts the actual gate plan without a redundant repository field', async (t) => {

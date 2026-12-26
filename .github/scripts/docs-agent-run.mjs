@@ -7,7 +7,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { closingIssues } from './handoff.mjs';
 import { createGithubClient } from './docs-agent-gate.mjs';
-import { createApi, DOCS_BOT, hasSecrets, isInScope, listAll, OWNER, parseMarkers, sanitize } from './docs-agent-lib.mjs';
+import { createApi, DOCS_BOT, hasSecrets, isInScope, listAll, MODEL, OWNER, parseMarkers, sanitize, trialModel } from './docs-agent-lib.mjs';
 
 export const INLINE_FILE_BYTES = 1_000_000;
 export const INLINE_TOTAL_BYTES = 2_000_000;
@@ -110,7 +110,8 @@ async function requestDocument(gh, selected) {
   while (Buffer.byteLength(render()) > REQUEST_BYTES && comments.length > 0) { comments.shift(); omitted = true; }
   const request = render();
   if (Buffer.byteLength(request) > REQUEST_BYTES) fail('input_too_large', '依頼の本文が 200 KB の上限を超えました。');
-  return request;
+  // Only the first attempt tries another model, so a failed trial never holds up the document.
+  return { request, model: (kind === 'issue' && selected.attempt === 1 && trialModel(item.body)) || MODEL };
 }
 
 function checkoutBase(repoDir, baseSha) {
@@ -254,7 +255,8 @@ export async function runAgent({ gate, repoDir, outDir, summaryPath, key, gh, ap
     if (!got?.ok) fail('api_error', sanitize(`HTTP ${got?.http ?? 0}: ${got?.error ?? 'API の呼び出しに失敗しました。'}`));
   };
   try {
-    const request = await requestDocument(gh, selected);
+    const { request, model } = await requestDocument(gh, selected);
+    result.model = model;
     const initial = baseFiles === undefined
       ? selected.kind === 'pr' ? await prBase(gh, selected.baseSha) : checkoutBase(repoDir, selected.baseSha)
       : new Map(baseFiles);
@@ -275,7 +277,7 @@ export async function runAgent({ gate, repoDir, outDir, summaryPath, key, gh, ap
     }
     inline('/workspace/task/request.md', request);
     inline('/workspace/task/start.sh', START_SCRIPT);
-    const body = { agent: 'antigravity-preview-09-2026', agent_config: { type: 'antigravity', model: 'gemini-4-hydrogen', max_total_tokens: MAX_TOTAL_TOKENS },
+    const body = { agent: 'antigravity-preview-09-2026', agent_config: { type: 'antigravity', model, max_total_tokens: MAX_TOTAL_TOKENS },
       tools: [{ type: 'code_execution' }], background: true, input: INPUT,
       environment: { type: 'remote', network: 'disabled', sources } };
     screen(body);
