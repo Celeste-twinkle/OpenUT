@@ -2,6 +2,8 @@ use eframe::egui::{self, FontFamily, RichText};
 
 use super::desktop::{fonts, shell};
 
+const PREVIEW_SAMPLE: &str = "待機中：トラッカーの接続を確認しています";
+
 const TITLE: &str = "OpenUT ウィンドウの試作";
 
 pub(super) fn run() -> Result<(), String> {
@@ -14,9 +16,9 @@ pub(super) fn run() -> Result<(), String> {
                 ui.label(format!("ウィンドウを表示した回数：{openings}"));
                 ui.separator();
                 ui.label("通常");
-                ui.label(RichText::new(fonts::SAMPLE).family(FontFamily::Proportional));
+                ui.label(RichText::new(PREVIEW_SAMPLE).family(FontFamily::Proportional));
                 ui.label("太字");
-                ui.label(RichText::new(fonts::SAMPLE).family(fonts::bold_family()));
+                ui.label(RichText::new(PREVIEW_SAMPLE).family(fonts::bold_family()));
             });
         },
         None,

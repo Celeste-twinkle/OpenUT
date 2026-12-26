@@ -453,3 +453,275 @@ impl Capture {
         .expect("write UI capture");
     }
 }
+
+// The unmodified pre-LG5 loader, with only its own tests omitted. Kept in the
+// repository so Windows CI compares both loaders on the same installed fonts.
+#[path = "fixtures/lg5_fonts_before.rs"]
+mod lg5_old_fonts;
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct WindowPayload {
+    unique_font_payload_bytes: usize,
+    texture_rgba_payload_bytes: usize,
+    mesh_payload_bytes: usize,
+    mesh_vector_capacity_bytes: usize,
+    textures: usize,
+    meshes: usize,
+}
+
+fn font_payload(definitions: &egui::FontDefinitions) -> usize {
+    let mut seen: Vec<&egui::FontData> = Vec::new();
+    let mut total = 0;
+    for font in definitions.font_data.values() {
+        if !seen
+            .iter()
+            .any(|old| std::sync::Arc::ptr_eq(&old.font, &font.font))
+        {
+            total += font.bytes().len();
+            seen.push(font.as_ref());
+        }
+    }
+    total
+}
+
+fn main_display_fixture() -> openut_core::display::DisplayModel {
+    let mut display = view::waiting();
+    display.overall = Overall::Waiting;
+    display.devices = (0..3)
+        .map(|index| DeviceRow {
+            label: TrackerLabel {
+                hub_number: Some(HubNumber(index + 1)),
+                ..Default::default()
+            },
+            serial: Some(Serial(format!("SYNTHETIC-000{}", index + 1))),
+            identify_stalled: false,
+            position_estimated: false,
+            standby: index == 1,
+            tracking_loss_ms: (index == 0).then_some(760_000),
+            connection: if index == 1 {
+                Connection::Disconnected
+            } else {
+                Connection::Dongle
+            },
+            battery: None,
+            state: Some(if index == 0 {
+                UserState::Waiting
+            } else {
+                UserState::Ok
+            }),
+            firmware: Some("synthetic-1.0".to_owned()),
+            host: index == 0,
+        })
+        .collect();
+    display
+}
+
+fn capture_main_language(
+    language: Language,
+    definitions: egui::FontDefinitions,
+) -> (WindowPayload, egui::Context, Capture, egui::FullOutput) {
+    use egui::epaint::Primitive;
+    let font_bytes = font_payload(&definitions);
+    let display = main_display_fixture();
+    let window = view::trial_window(language, &display, 60);
+    let context = egui::Context::default();
+    context.set_fonts(definitions);
+    context.set_visuals(render::visuals());
+    let mut bar = frame::Frame::new(WindowFrame::Custom);
+    let mut capture = Capture::default();
+    let mut output = None;
+    for tick in 0..3 {
+        let mut current = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
+                time: Some(tick as f64),
+                ..Default::default()
+            },
+            |ui| {
+                bar.reserve(ui);
+                render::draw(
+                    ui,
+                    &window,
+                    None,
+                    None,
+                    Some(render::PairingControls {
+                        open_available: true,
+                        unpair_controls: &[
+                            crate::ui::pairing::RowControl::Hidden,
+                            crate::ui::pairing::RowControl::Hidden,
+                            crate::ui::pairing::RowControl::Hidden,
+                        ],
+                    }),
+                    false,
+                    None,
+                );
+                bar.show(ui, language, Overall::Waiting);
+            },
+        );
+        capture.textures(&mut current.textures_delta);
+        output = Some(current);
+    }
+    let output = output.expect("three actual main-window frames");
+    let primitives = context.tessellate(output.shapes.clone(), output.pixels_per_point);
+    let mut metrics = WindowPayload {
+        unique_font_payload_bytes: font_bytes,
+        texture_rgba_payload_bytes: capture
+            .0
+            .values()
+            .map(|image| image.pixels.len() * std::mem::size_of::<egui::Color32>())
+            .sum(),
+        mesh_payload_bytes: 0,
+        mesh_vector_capacity_bytes: 0,
+        textures: capture.0.len(),
+        meshes: 0,
+    };
+    for primitive in &primitives {
+        let Primitive::Mesh(mesh) = &primitive.primitive else {
+            panic!("unexpected GPU callback in main-window evidence");
+        };
+        metrics.meshes += 1;
+        metrics.mesh_payload_bytes += mesh.vertices.len()
+            * std::mem::size_of::<egui::epaint::Vertex>()
+            + mesh.indices.len() * std::mem::size_of::<u32>();
+        metrics.mesh_vector_capacity_bytes += mesh.vertices.capacity()
+            * std::mem::size_of::<egui::epaint::Vertex>()
+            + mesh.indices.capacity() * std::mem::size_of::<u32>();
+    }
+    (metrics, context, capture, output)
+}
+
+fn assert_same_japanese_fonts(old: &egui::FontDefinitions, new: &egui::FontDefinitions) {
+    assert_eq!(old.families, new.families, "Japanese font family order");
+    assert_eq!(
+        old.font_data.keys().collect::<Vec<_>>(),
+        new.font_data.keys().collect::<Vec<_>>()
+    );
+    for (name, before) in &old.font_data {
+        let after = &new.font_data[name];
+        assert_eq!(before.index, after.index, "Japanese face index: {name}");
+        assert_eq!(
+            before.tweak, after.tweak,
+            "Japanese face scale/position: {name}"
+        );
+        // Do not dump complete font files into a failing CI log.
+        assert!(
+            before.bytes() == after.bytes(),
+            "Japanese font payload: {name}"
+        );
+    }
+}
+
+fn capture_languages() -> Vec<Language> {
+    match std::env::var("OPENUT_UI_CAPTURE_LANGUAGE") {
+        Ok(tag) if tag != "all" => vec![
+            Language::ALL
+                .into_iter()
+                .find(|language| language.tag() == tag)
+                .expect("OPENUT_UI_CAPTURE_LANGUAGE must be a known language or all"),
+        ],
+        _ => Language::ALL.to_vec(),
+    }
+}
+
+#[test]
+fn lg5_windows_main_window_memory_matches_the_old_japanese_loader() {
+    let old_fonts =
+        lg5_old_fonts::load().expect("baseline requires actual Windows Japanese UI fonts");
+    let (new_fonts, _) =
+        fonts::load_with_selection(Language::Ja).expect("Japanese candidate must remain usable");
+    assert_same_japanese_fonts(&old_fonts, &new_fonts);
+    let (before, before_context, before_pixels, before_output) =
+        capture_main_language(Language::Ja, old_fonts);
+    let (after, after_context, after_pixels, after_output) =
+        capture_main_language(Language::Ja, new_fonts);
+    assert_eq!(before, after, "same-runner Japanese main-window buffers");
+    assert_eq!(
+        before_pixels.0.keys().collect::<Vec<_>>(),
+        after_pixels.0.keys().collect::<Vec<_>>()
+    );
+    for (key, old) in &before_pixels.0 {
+        let new = &after_pixels.0[key];
+        assert_eq!(old.size, new.size);
+        assert!(
+            old.pixels == new.pixels,
+            "same-runner Japanese atlas pixels: {key}"
+        );
+    }
+    let before_meshes =
+        before_context.tessellate(before_output.shapes.clone(), before_output.pixels_per_point);
+    let after_meshes =
+        after_context.tessellate(after_output.shapes.clone(), after_output.pixels_per_point);
+    assert_eq!(
+        before_meshes.len(),
+        after_meshes.len(),
+        "Japanese primitive count"
+    );
+    for (old, new) in before_meshes.iter().zip(&after_meshes) {
+        assert_eq!(old.clip_rect, new.clip_rect, "Japanese mesh clip rectangle");
+        let (egui::epaint::Primitive::Mesh(old), egui::epaint::Primitive::Mesh(new)) =
+            (&old.primitive, &new.primitive)
+        else {
+            panic!("unexpected GPU callback in Japanese mesh comparison");
+        };
+        assert_eq!(old.texture_id, new.texture_id, "Japanese mesh texture");
+        assert!(old.indices == new.indices, "Japanese mesh indices changed");
+        assert!(
+            old.vertices == new.vertices,
+            "Japanese mesh vertices changed"
+        );
+    }
+    let mut rows = Vec::new();
+    for language in capture_languages() {
+        let (authored, total) = openut::text::translation_counts(language);
+        let fallback = openut::text::fallback_count(language);
+        let candidates: Vec<_> = openut::fonts::candidates(language).iter().map(|candidate| serde_json::json!({
+            "regular":candidate.regular,"bold":candidate.bold,"family":candidate.desktop_family,
+        })).collect();
+        match fonts::load_with_selection(language) {
+            Ok((definitions, selected)) => {
+                let (payload, context, capture, output) =
+                    capture_main_language(language, definitions);
+                capture.save(
+                    &format!("lg5-main-{}-1000x600", language.tag()),
+                    &context,
+                    &output,
+                    [1000, 600],
+                );
+                println!(
+                    "LG5 main-window language={} authored={}/{} fallback={} font_payload={} texture_rgba_payload={} mesh_payload={} ascii_only={}",
+                    language.tag(),
+                    authored,
+                    total,
+                    fallback,
+                    payload.unique_font_payload_bytes,
+                    payload.texture_rgba_payload_bytes,
+                    payload.mesh_payload_bytes,
+                    openut::text::font_characters(language).is_ascii()
+                );
+                rows.push(serde_json::json!({"language":language.tag(),"status":"measured","authored":authored,"total":total,"fallback_items":fallback,"ascii_only_glyph_check":openut::text::font_characters(language).is_ascii(),"selected":selected,"buffers":payload}));
+            }
+            Err(_) if language != Language::Ja => {
+                println!(
+                    "LG5 main-window language={} skipped: language-specific font candidate unavailable; authored={}/{}",
+                    language.tag(),
+                    authored,
+                    total
+                );
+                rows.push(serde_json::json!({"language":language.tag(),"status":"unavailable","authored":authored,"total":total,"fallback_items":fallback,"candidates":candidates,"buffers":null}));
+            }
+            Err(_) => panic!("Japanese font candidate must remain usable"),
+        }
+    }
+    if let Some(directory) = std::env::var_os("OPENUT_FONT_EVIDENCE_DIR")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+    {
+        std::fs::create_dir_all(&directory).expect("font evidence directory");
+        let evidence = serde_json::json!({"schema":1,"size":[1000,600],"scale":1,"japanese_same_runner_exact":true,"japanese_before":before,"japanese_after":after,"languages":rows,"scope":"Logical unique font blobs, actual rendered texture RGBA payload and tessellated mesh payload/capacity; excludes process RSS, allocator overhead and other UI caches. Unpublished previews retain existing text fallback; ASCII-only glyph checks do not establish CJK coverage."});
+        std::fs::write(
+            directory.join("lg5-main-window-memory.json"),
+            serde_json::to_vec_pretty(&evidence).expect("serialize bounded font evidence"),
+        )
+        .expect("write font evidence");
+    }
+}

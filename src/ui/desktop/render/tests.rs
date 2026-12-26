@@ -1199,7 +1199,8 @@ fn native_estimated_position_keeps_the_waiting_marker_columns_and_row_height() {
                 },
                 |ui| {
                     for (index, device) in window.devices.iter().enumerate() {
-                        rows[index] = tracker_row(ui, device, false, row_width, name_width);
+                        rows[index] =
+                            tracker_row(ui, Language::Ja, device, false, row_width, name_width);
                     }
                 },
             );
@@ -1266,7 +1267,14 @@ fn native_japanese_fonts_wrap_serials_from_the_tail_and_firmware_at_periods() {
                 ..Default::default()
             },
             |ui| {
-                row = tracker_row(ui, &view.devices[0], false, row_width, serial_width + 59.0);
+                row = tracker_row(
+                    ui,
+                    Language::Ja,
+                    &view.devices[0],
+                    false,
+                    row_width,
+                    serial_width + 59.0,
+                );
             },
         );
         output.textures_delta.clear();
@@ -1316,5 +1324,76 @@ fn native_japanese_fonts_wrap_serials_from_the_tail_and_firmware_at_periods() {
                 .iter()
                 .all(|line| line.ends_with('.'))
         );
+    }
+}
+
+#[test]
+fn lg5_button_measurement_preserves_japanese_and_expands_other_languages_to_the_left() {
+    let context = egui::Context::default();
+    let _ = context.run_ui(egui::RawInput::default(), |ui| {
+        let text = "A deliberately long button label";
+        let measured = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font(14.0, true), INK)
+            .size()
+            .x;
+        for language in Language::ALL {
+            for (height, padding) in [(30.0, 28.0), (34.0, 32.0)] {
+                let width = button_width(language, ui.painter(), text, 60.0, height);
+                assert_eq!(
+                    width,
+                    if language == Language::Ja {
+                        60.0
+                    } else {
+                        60.0_f32.max(measured + padding)
+                    }
+                );
+                if language != Language::Ja {
+                    assert!(width >= measured + padding);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn lg5_long_english_dialogs_expand_vertically_without_losing_words() {
+    let context = egui::Context::default();
+    let _ = context.run_ui(egui::RawInput::default(), |ui| {
+        ui.set_width(392.0);
+        let text="A longer dialog heading which needs several lines while preserving every word and the complete instruction";
+        let wrapped=dialog_text(ui,Language::En,text,16.0,true);
+        assert_eq!(wrapped.split_whitespace().collect::<Vec<_>>(),text.split_whitespace().collect::<Vec<_>>());
+        assert!(wrapped.contains('\n'));
+        let galley=ui.painter().layout_no_wrap(wrapped,font(16.0,true),INK);
+        assert!(galley.rows.len()>1);
+        assert!(galley.size().x<=392.0);
+        assert_eq!(dialog_text(ui,Language::Ja,text,16.0,true),text);
+    });
+}
+
+#[test]
+fn lg5_actual_narrow_dialog_labels_do_not_rewrap_indivisible_spans() {
+    for (language, text) in [
+        (Language::En, "Tracker\u{a0}2"),
+        (Language::Ko, "10\u{a0}cm"),
+        (Language::ZhHans, "A1234567890"),
+        (Language::ZhHant, "A1234567890"),
+    ] {
+        let context = egui::Context::default();
+        let output = context.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(20.0);
+            dialog_label(ui, language, text, 14.0, false, INK, None);
+        });
+        let label = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                Shape::Text(shape) if shape.galley.text() == text => Some(shape),
+                _ => None,
+            })
+            .expect("actual indivisible dialog text");
+        assert_eq!(label.galley.rows.len(), 1);
+        assert_eq!(label.galley.text(), text);
     }
 }

@@ -36,10 +36,14 @@ pub struct SteamVrNotice {
 #[cfg(windows)]
 impl SteamVrNotice {
     pub fn from_system_fonts(show_for: Duration) -> Option<Self> {
+        Self::from_system_fonts_for(Language::Ja, show_for)
+    }
+
+    pub fn from_system_fonts_for(language: Language, show_for: Duration) -> Option<Self> {
         let folder = font::system_fonts_dir()?;
-        let regular = font::read_font(&folder, pixels::REQUIRED)?;
+        let regular = font::read_font_for(&folder, language)?;
         Some(Self {
-            font: pixels::NoticeFont::new(regular),
+            font: pixels::NoticeFont::new_for(language, regular),
             overlay: NoticeOverlay::new(show_for),
         })
     }
@@ -54,12 +58,21 @@ impl SteamVrNotice {
 
     pub fn update(&mut self, client: &Client, now: Instant) -> io::Result<()> {
         let language = crate::language::current();
+        if self.font.language != language {
+            let regular = font::system_fonts_dir()
+                .and_then(|folder| font::read_font_for(&folder, language))
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "SteamVR notice font unavailable")
+                })?;
+            self.font = pixels::NoticeFont::new_for(language, regular);
+        }
         let font = &self.font;
         self.overlay.update(client, now, |image| {
             let (headline, action) = image.text.phrases(language);
             let headline: Vec<_> = headline.iter().map(String::as_str).collect();
             let action: Vec<_> = action.iter().map(String::as_str).collect();
-            pixels::render_notice(
+            pixels::render_notice_for(
+                language,
                 Some(font),
                 &headline,
                 &action,

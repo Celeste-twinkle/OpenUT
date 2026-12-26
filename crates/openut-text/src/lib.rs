@@ -7,8 +7,10 @@
 //! Only the generated functions go into the distributed executable.
 
 mod catalog;
+mod characters;
 pub mod cli;
 mod generate;
+mod glossary;
 mod lock;
 mod problem;
 mod table;

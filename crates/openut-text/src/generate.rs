@@ -1,6 +1,7 @@
 use std::fmt::Write;
 
 use crate::catalog::{Catalog, Item, Language, TextFile};
+use crate::characters;
 
 /// The Rust source that `build.rs` writes and the application includes.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -94,7 +95,12 @@ fn language(languages: &[Language]) -> String {
              match self {{\n{arms}        }}\n    }}\n"
         ));
     }
-    source.push_str("}\n");
+    source.push_str("\n    /// Index into each generated language table.\n    pub const fn index(self) -> usize {\n        match self {\n");
+    for (index, variant) in variants.iter().enumerate() {
+        writeln!(source, "            Self::{variant} => {index},")
+            .expect("writing to a string never fails");
+    }
+    source.push_str("        }\n    }\n}\n");
     source
 }
 
@@ -110,8 +116,53 @@ fn text(catalog: &Catalog) -> String {
         for item in &file.items {
             source.push_str(&function(catalog, file, item));
         }
+        let sets: Vec<_> = catalog
+            .languages
+            .iter()
+            .map(|language| format!("{:?}", characters::file(catalog, file, language)))
+            .collect();
+        let fallbacks: Vec<_> = catalog
+            .languages
+            .iter()
+            .map(|language| characters::fallbacks(file, language).to_string())
+            .collect();
+        writeln!(source, "\n    /// Glyphs of this file, common texts and printable ASCII, by Language::index().\n    pub const FONT_CHARACTERS: [&str; {}] = [{}];", sets.len(), sets.join(", ")).expect("writing to a string never fails");
+        writeln!(source, "    /// Items of this file whose effective text is in another language.\n    pub const FALLBACK_ITEMS: [usize; {}] = [{}];", fallbacks.len(), fallbacks.join(", ")).expect("writing to a string never fails");
         source.push_str("}\n");
     }
+    let sets: Vec<_> = catalog
+        .languages
+        .iter()
+        .map(|language| format!("{:?}", characters::all(catalog, language)))
+        .collect();
+    writeln!(
+        source,
+        "\nconst ALL_FONT_CHARACTERS: [&str; {}] = [{}];",
+        sets.len(),
+        sets.join(", ")
+    )
+    .expect("writing to a string never fails");
+    source.push_str("\n/// Glyphs used by the one font pair of a language.\npub const fn font_characters(language: Language) -> &'static str {\n    ALL_FONT_CHARACTERS[language.index()]\n}\n");
+    let fallback = catalog
+        .files
+        .iter()
+        .map(|file| format!("{}::FALLBACK_ITEMS[language.index()]", file.name))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    writeln!(source, "\n/// Number of items whose effective text is in another language.\npub const fn fallback_count(language: Language) -> usize {{\n    {}\n}}", if fallback.is_empty() { "0" } else { &fallback }).expect("writing to a string never fails");
+    let counts: Vec<_> = catalog
+        .languages
+        .iter()
+        .map(|language| format!("{:?}", characters::counts(catalog, language)))
+        .collect();
+    writeln!(
+        source,
+        "\nconst TRANSLATION_COUNTS: [(usize, usize); {}] = [{}];",
+        counts.len(),
+        counts.join(", ")
+    )
+    .expect("writing to a string never fails");
+    source.push_str("\n/// Own translations / applicable items, excluding deliberately omitted languages.\npub const fn translation_counts(language: Language) -> (usize, usize) {\n    TRANSLATION_COUNTS[language.index()]\n}\n");
     source
 }
 

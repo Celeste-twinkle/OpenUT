@@ -256,12 +256,13 @@ note = "英語は calibrate、calibration、calibrated のどれでもよいの�
 [figure_eight]
 ja = ["八の字"]
 en = "figure eight"
+also = { en = ["figure-eight"] }
 zh-Hans = "8 字"
 zh-Hant = "8 字"
 ko = "8자"
 avoid = { en = ["infinity", "figure-8", "figure 8"], zh-Hans = ["无限"], zh-Hant = ["無限"], ko = ["무한대"] }
 source = ["openut"]
-note = "VIVE のページは「無限大」（infinity sign、无限图形、무한대 기호）。OpenUT の画面は八の字と呼び（D-68）、絵も八の字なので、訳も八の字にそろえた。繁体字の文の中では「8 字形」と書く（畫 8 字形）。VIVE の台湾のページは「無限記號」。"
+note = "英語は、名詞が figure eight（Draw a figure eight）、名詞の前に置く形が figure-eight（figure-eight motion）。VIVE のページは「無限大」（infinity sign、无限图形、무한대 기호）。OpenUT の画面は八の字と呼び（D-68）、絵も八の字なので、訳も八の字にそろえた。繁体字の文の中では「8 字形」と書く（畫 8 字形）。VIVE の台湾のページは「無限記號」。"
 
 # ---- トラッキング ----
 

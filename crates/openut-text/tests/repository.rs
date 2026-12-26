@@ -144,10 +144,8 @@ const SCREENS: &[(&str, &[&str])] = &[
         ],
     ),
     ("src/steamvr/board/model.rs", &[]),
-    (
-        "src/steamvr/board/pixels.rs",
-        &["キャリブレーション動位置回設定重ね済終八字残秒保存結果容量確認準備片手下押描"],
-    ),
+    ("src/steamvr/board/pixels.rs", &[]),
+    ("src/notify/steamvr/pixels.rs", &[]),
     (
         "src/autostart.rs",
         &[
@@ -204,10 +202,7 @@ const SCREENS: &[(&str, &[&str])] = &[
         &["OpenUT の終了処理を終えました（選んでから {} ms）。"],
     ),
     ("src/ui/desktop.rs", &[]),
-    (
-        "src/ui/desktop/fonts.rs",
-        &["待機中：トラッカーの接続を確認しています"],
-    ),
+    ("src/ui/desktop/fonts.rs", &[]),
     ("src/ui/desktop/shell.rs", &[]),
     (
         "src/ui/desktop/trial.rs",
@@ -337,4 +332,32 @@ fn test_module_visibility_does_not_hide_the_production_texts() {
     }
     let source = "#[cfg(test)]\nfn helper() {}\nconst LABEL: &str = \"画面\";";
     assert_eq!(strings(without_tests(source)), ["画面"]);
+}
+
+#[test]
+fn five_languages_keep_their_declared_order_and_only_japanese_is_released() {
+    let catalog = Catalog::read(&root().join(TEXT_DIR)).unwrap();
+    assert_eq!(
+        catalog
+            .languages
+            .iter()
+            .map(|language| language.tag.as_str())
+            .collect::<Vec<_>>(),
+        ["ja", "en", "zh-Hans", "zh-Hant", "ko"]
+    );
+    assert_eq!(
+        catalog
+            .languages
+            .iter()
+            .map(|language| language.released)
+            .collect::<Vec<_>>(),
+        [true, false, false, false, false]
+    );
+    let hant = catalog
+        .languages
+        .iter()
+        .find(|language| language.tag == "zh-Hant")
+        .unwrap();
+    assert_eq!(hant.name, "繁體中文");
+    assert_eq!(hant.installer, "chinesetraditional");
 }

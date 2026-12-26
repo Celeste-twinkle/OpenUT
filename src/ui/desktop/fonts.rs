@@ -1,13 +1,11 @@
 use openut::failure::Failure as AppFailure;
-use std::env;
+use openut::language::Language;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 use ttf_parser::{Face, fonts_in_collection, name_id};
-
-pub(in crate::ui) const SAMPLE: &str = "待機中：トラッカーの接続を確認しています";
 
 const REGULAR: &str = "OpenUT Regular";
 const BOLD: &str = "OpenUT Bold";
@@ -16,28 +14,67 @@ pub(in crate::ui) fn bold_family() -> FontFamily {
     FontFamily::Name(BOLD.into())
 }
 
+#[cfg(test)]
 pub(super) fn load() -> Result<FontDefinitions, AppFailure> {
-    let windows = env::var_os("WINDIR")
-        .filter(|path| !path.is_empty())
-        .or_else(|| env::var_os("SystemRoot").filter(|path| !path.is_empty()))
-        .map(PathBuf::from)
-        .ok_or(AppFailure::WindowsFontFolder)?;
-    let folder = windows.join("Fonts");
-    let (regular, bold) = [
-        ("yugothm.ttc", Some("yugothb.ttc"), "Yu Gothic UI"),
-        ("meiryo.ttc", Some("meiryob.ttc"), "Meiryo UI"),
-        ("msgothic.ttc", None, "MS Gothic"),
-    ]
-    .into_iter()
-    .find_map(|(regular, bold, family)| {
-        let regular = load_face(&folder, regular, family, 400)?;
-        let bold = match bold {
-            Some(file) => load_face(&folder, file, family, 700)?,
-            None => regular.clone(),
-        };
-        Some((regular, bold))
-    })
-    .ok_or(AppFailure::WindowsFontMissing)?;
+    load_for(Language::Ja)
+}
+
+pub(super) fn load_for(language: Language) -> Result<FontDefinitions, AppFailure> {
+    let folder = openut::fonts::system_fonts_dir().ok_or(AppFailure::WindowsFontFolder)?;
+    load_in(language, &folder).map(|(fonts, _)| fonts)
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(super) struct SelectedFace {
+    pub file: &'static str,
+    pub family: &'static str,
+    pub index: u32,
+    pub bytes: usize,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(super) struct Selection {
+    pub regular: SelectedFace,
+    pub bold: SelectedFace,
+}
+
+#[cfg(test)]
+pub(super) fn load_with_selection(
+    language: Language,
+) -> Result<(FontDefinitions, Selection), AppFailure> {
+    let folder = openut::fonts::system_fonts_dir().ok_or(AppFailure::WindowsFontFolder)?;
+    load_in(language, &folder)
+}
+
+fn load_in(language: Language, folder: &Path) -> Result<(FontDefinitions, Selection), AppFailure> {
+    let required = openut::text::font_characters(language);
+    let (regular, bold, selection) = openut::fonts::candidates(language)
+        .iter()
+        .find_map(|candidate| {
+            let regular = load_face(
+                folder,
+                candidate.regular,
+                candidate.desktop_family,
+                400,
+                required,
+            )?;
+            let bold = match candidate.bold {
+                Some(file) => load_face(folder, file, candidate.desktop_family, 700, required)?,
+                None => regular.clone(),
+            };
+            let selected = |file, font: &FontData| SelectedFace {
+                file,
+                family: candidate.desktop_family,
+                index: font.index,
+                bytes: font.bytes().len(),
+            };
+            let selection = Selection {
+                regular: selected(candidate.regular, &regular),
+                bold: selected(candidate.bold.unwrap_or(candidate.regular), &bold),
+            };
+            Some((regular, bold, selection))
+        })
+        .ok_or(AppFailure::WindowsFontMissing)?;
 
     let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert(REGULAR.into(), Arc::new(regular));
@@ -49,18 +86,34 @@ pub(super) fn load() -> Result<FontDefinitions, AppFailure> {
         .families
         .insert(FontFamily::Monospace, vec![REGULAR.into()]);
     fonts.families.insert(bold_family(), vec![BOLD.into()]);
-    Ok(fonts)
+    Ok((fonts, selection))
 }
 
-fn load_face(folder: &Path, file: &str, family: &str, weight: u16) -> Option<FontData> {
+fn load_face(
+    folder: &Path,
+    file: &str,
+    family: &str,
+    weight: u16,
+    required: &str,
+) -> Option<FontData> {
     let bytes = fs::read(folder.join(file)).ok()?;
-    let index = find_face(&bytes, family, weight)?;
+    let index = find_face_for(&bytes, family, weight, required)?;
     let mut font = FontData::from_owned(bytes);
     font.index = index;
     Some(font)
 }
 
+#[cfg(test)]
 fn find_face(bytes: &[u8], family: &str, weight: u16) -> Option<u32> {
+    find_face_for(
+        bytes,
+        family,
+        weight,
+        openut::text::font_characters(Language::Ja),
+    )
+}
+
+fn find_face_for(bytes: &[u8], family: &str, weight: u16, required: &str) -> Option<u32> {
     (0..fonts_in_collection(bytes).unwrap_or(1)).find(|&index| {
         let Ok(face) = Face::parse(bytes, index) else {
             return false;
@@ -78,7 +131,7 @@ fn find_face(bytes: &[u8], family: &str, weight: u16) -> Option<u32> {
                     base.eq_ignore_ascii_case(family)
                 })
             })
-            && SAMPLE.chars().all(|c| face.glyph_index(c).is_some())
+            && required.chars().all(|c| face.glyph_index(c).is_some())
     })
 }
 

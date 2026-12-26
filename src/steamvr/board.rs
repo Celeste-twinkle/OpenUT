@@ -58,15 +58,21 @@ impl std::error::Error for BoardError {}
 
 pub struct Dashboard {
     font: Font,
+    font_language: Language,
     overlay: BoardOverlay,
     origin: Instant,
 }
 
 impl Dashboard {
     pub fn new() -> Result<Self, BoardError> {
-        let font = pixels::system_font().ok_or(BoardError::FontUnavailable)?;
+        Self::new_for(Language::Ja)
+    }
+
+    pub fn new_for(language: Language) -> Result<Self, BoardError> {
+        let font = pixels::system_font_for(language).ok_or(BoardError::FontUnavailable)?;
         Ok(Self {
             font,
+            font_language: language,
             overlay: BoardOverlay::default(),
             origin: Instant::now(),
         })
@@ -80,6 +86,10 @@ impl Dashboard {
         view: &CalibrationView,
     ) -> Result<(), BoardError> {
         let language = crate::language::current();
+        if self.font_language != language {
+            self.font = pixels::system_font_for(language).ok_or(BoardError::FontUnavailable)?;
+            self.font_language = language;
+        }
         if self.overlay.language != Some(language) {
             self.overlay.language = Some(language);
             self.overlay.pacing.force = true;

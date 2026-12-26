@@ -25,23 +25,46 @@ pub(super) fn blocked_dialog(
         );
     let modal = super::frame::show_modal(ui, modal, |ui| {
         ui.set_width(392.0);
-        let font = |size, family| egui::FontId::new(size, family);
-        ui.label(
-            egui::RichText::new(message.heading.replace('|', ""))
-                .font(font(16.0, fonts::bold_family())),
-        );
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(message.detail.replace('|', ""))
-                .font(font(14.0, egui::FontFamily::Proportional))
-                .color(egui::Color32::from_rgb(0xa2, 0xab, 0xba)),
-        );
+        if language == Language::Ja {
+            let font = |size, family| egui::FontId::new(size, family);
+            ui.label(
+                egui::RichText::new(message.heading.replace('|', ""))
+                    .font(font(16.0, fonts::bold_family())),
+            );
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(message.detail.replace('|', ""))
+                    .font(font(14.0, egui::FontFamily::Proportional))
+                    .color(egui::Color32::from_rgb(0xa2, 0xab, 0xba)),
+            );
+        } else {
+            render::dialog_label(
+                ui,
+                language,
+                &message.heading.replace('|', ""),
+                16.0,
+                true,
+                egui::Color32::from_rgb(0xec, 0xef, 0xf4),
+                None,
+            );
+            ui.add_space(6.0);
+            render::dialog_label(
+                ui,
+                language,
+                &message.detail.replace('|', ""),
+                14.0,
+                false,
+                egui::Color32::from_rgb(0xa2, 0xab, 0xba),
+                None,
+            );
+        }
         ui.add_space(24.0);
         let (row, _) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::hover());
+        let width = render::button_width(language, ui.painter(), close, 88.0, 34.0);
         let rect = egui::Rect::from_min_size(
-            row.right_top() - egui::vec2(88.0, 0.0),
-            egui::vec2(88.0, 34.0),
+            row.right_top() - egui::vec2(width, 0.0),
+            egui::vec2(width, 34.0),
         );
         if focus {
             ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(close)));

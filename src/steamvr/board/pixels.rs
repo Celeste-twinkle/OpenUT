@@ -1,4 +1,4 @@
-//! Rasterize the approved calibration dashboard with local Japanese fonts.
+//! Rasterize the approved calibration dashboard with language-specific system fonts.
 
 use std::path::Path;
 
@@ -32,8 +32,6 @@ const ON_INK: [u8; 3] = [0x10, 0x13, 0x1a];
 const OK: [u8; 3] = [0x45, 0xc4, 0x86];
 const WAIT: [u8; 3] = [0x4b, 0xa3, 0xff];
 const FAULT: [u8; 3] = [0xff, 0x72, 0x66];
-const REQUIRED: &str =
-    "キャリブレーション動位置回設定重ね済終八字残秒保存結果容量確認準備片手下押描";
 
 type Point = (f32, f32);
 
@@ -56,45 +54,57 @@ impl DashboardFont {
     }
 }
 
+#[cfg(test)]
 fn load_bold(path: &Path, family: &str) -> Option<Font> {
+    load_bold_for(path, family, Language::Ja)
+}
+
+fn load_bold_for(path: &Path, family: &str, language: Language) -> Option<Font> {
     let bytes = std::fs::read(path).ok()?;
-    let face = font::load_font(&bytes, family, REQUIRED)?;
+    let face = font::load_font(&bytes, family, crate::text::font_characters(language))?;
     // Do not silently use a different face from a font collection as Bold.
     face.name()
         .is_some_and(|name| name.eq_ignore_ascii_case(family))
         .then_some(face)
 }
 
+#[cfg(test)]
 pub(super) fn system_font() -> Option<DashboardFont> {
-    font_in(&font::system_fonts_dir()?)
+    system_font_for(Language::Ja)
 }
 
+pub(super) fn system_font_for(language: Language) -> Option<DashboardFont> {
+    font_in_for(&font::system_fonts_dir()?, language)
+}
+
+fn font_in_for(path: &Path, language: Language) -> Option<DashboardFont> {
+    crate::fonts::candidates(language)
+        .iter()
+        .find_map(|candidate| {
+            let bytes = std::fs::read(path.join(candidate.regular)).ok()?;
+            let required = crate::text::font_characters(language);
+            let regular = if language == Language::Ja {
+                font::load_font(&bytes, candidate.overlay_family, required)?
+            } else {
+                font::load_named_font(&bytes, candidate.overlay_family, required)?
+            };
+            let bold = candidate
+                .bold
+                .zip(candidate.overlay_bold_family)
+                .and_then(|(file, family)| load_bold_for(&path.join(file), family, language));
+            Some(DashboardFont { regular, bold })
+        })
+}
+
+#[cfg(test)]
 pub(super) fn font_in(path: &Path) -> Option<DashboardFont> {
-    [
-        (
-            "yugothm.ttc",
-            "Yu Gothic UI",
-            "yugothb.ttc",
-            "Yu Gothic UI Bold",
-        ),
-        ("meiryo.ttc", "Meiryo", "meiryob.ttc", "Meiryo Bold"),
-        ("msgothic.ttc", "MS Gothic", "", ""),
-    ]
-    .into_iter()
-    .find_map(|(file, family, bold_file, bold_family)| {
-        let bytes = std::fs::read(path.join(file)).ok()?;
-        let regular = font::load_font(&bytes, family, REQUIRED)?;
-        let bold = (!bold_file.is_empty())
-            .then(|| load_bold(&path.join(bold_file), bold_family))
-            .flatten();
-        Some(DashboardFont { regular, bold })
-    })
+    font_in_for(path, Language::Ja)
 }
 
 #[cfg(test)]
 pub(super) fn load_font(bytes: &[u8], family: &str) -> Option<DashboardFont> {
     Some(DashboardFont {
-        regular: font::load_font(bytes, family, REQUIRED)?,
+        regular: font::load_font(bytes, family, crate::text::font_characters(Language::Ja))?,
         bold: None,
     })
 }

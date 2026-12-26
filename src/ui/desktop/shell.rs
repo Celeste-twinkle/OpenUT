@@ -500,7 +500,7 @@ fn run_inner_result(
 ) -> Result<End, AppFailure> {
     let (trial, instance) = runtime;
     let activation = openut::restart::foreground::startup();
-    let font_definitions = fonts::load()?;
+    let font_definitions = fonts::load_for(openut::language::current())?;
     let mut event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(|error| AppFailure::WindowDisplay {

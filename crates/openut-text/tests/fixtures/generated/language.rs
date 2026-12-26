@@ -59,4 +59,14 @@ impl Language {
             Self::Ko => "korean",
         }
     }
+
+    /// Index into each generated language table.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Ja => 0,
+            Self::En => 1,
+            Self::ZhHans => 2,
+            Self::Ko => 3,
+        }
+    }
 }

@@ -12,7 +12,14 @@ pub(super) fn cards(ui: &mut egui::Ui, language: Language, cards: &[Card]) {
     for card in cards {
         ui.add_space(8.0);
         let available = ui.available_width();
-        let right_button = if card.help { 116.0 } else { 0.0 };
+        let help_width = super::button_width(
+            language,
+            ui.painter(),
+            common::open_steps(language),
+            104.0,
+            30.0,
+        );
+        let right_button = if card.help { help_width + 12.0 } else { 0.0 };
         let headline = ui.painter().layout(
             card.headline.clone(),
             font(14.0, true),
@@ -49,8 +56,15 @@ pub(super) fn cards(ui: &mut egui::Ui, language: Language, cards: &[Card]) {
             && pill(
                 ui,
                 Rect::from_min_size(
-                    pos2(bounds.right() - 120.0, bounds.top() + 11.0),
-                    vec2(104.0, 30.0),
+                    pos2(
+                        if language == Language::Ja {
+                            bounds.right() - 120.0
+                        } else {
+                            bounds.right() - help_width - 16.0
+                        },
+                        bounds.top() + 11.0,
+                    ),
+                    vec2(help_width, 30.0),
                 ),
                 common::open_steps(language),
                 true,
@@ -80,20 +94,36 @@ pub(in crate::ui::desktop) fn hub_question(
         );
     let result = super::super::frame::show_modal(ui, modal, |ui| {
         ui.set_width(432.0);
-        ui.label(
-            RichText::new(dialogs::hub_driver_is_on(language))
-                .font(font(16.0, true))
-                .color(INK),
+        super::dialog_label(
+            ui,
+            language,
+            dialogs::hub_driver_is_on(language),
+            16.0,
+            true,
+            INK,
+            None,
         );
         ui.add_space(8.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(dialogs::hub_driver_explained(language))
-                    .font(font(14.0, false))
-                    .color(INK_2),
-            )
-            .wrap(),
-        );
+        if language == Language::Ja {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(dialogs::hub_driver_explained(language))
+                        .font(font(14.0, false))
+                        .color(INK_2),
+                )
+                .wrap(),
+            );
+        } else {
+            super::dialog_label(
+                ui,
+                language,
+                dialogs::hub_driver_explained(language),
+                14.0,
+                false,
+                INK_2,
+                None,
+            );
+        }
         if let Some(notice) = state.notice {
             let notice = notice.inline(language);
             ui.add_space(12.0);
@@ -121,6 +151,7 @@ pub(in crate::ui::desktop) fn hub_question(
                 false,
             ),
         ] {
+            let width = super::button_width(language, ui.painter(), text, width, 34.0);
             let bounds = Rect::from_min_size(pos2(right - width, row.top()), vec2(width, 34.0));
             if pill(ui, bounds, text, true, primary) {
                 action = Some(choice);

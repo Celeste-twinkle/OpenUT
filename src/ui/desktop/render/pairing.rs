@@ -87,6 +87,7 @@ pub(in crate::ui::desktop) fn admission(
             ui.add_space(28.0);
             let done_clicked = primary(
                 ui,
+                language,
                 dialogs::pairing_done(language),
                 148.0,
                 focus && !reason_visible,
@@ -120,11 +121,11 @@ pub(in crate::ui::desktop) fn reason(
         modal(Id::unique("pairing-reason"), Margin::same(24)),
         |ui| {
             ui.set_width(392.0);
-            ui.label(RichText::new(title).font(font(16.0, true)).color(INK));
+            super::dialog_label(ui, language, title, 16.0, true, INK, None);
             ui.add_space(6.0);
-            ui.label(RichText::new(body).font(font(14.0, false)).color(INK_2));
+            super::dialog_label(ui, language, body, 14.0, false, INK_2, None);
             ui.add_space(24.0);
-            primary(ui, common::close(language), 88.0, focus, None)
+            primary(ui, language, common::close(language), 88.0, focus, None)
         },
     );
     response.inner || wants_escape(ui, response.is_top_modal, response.any_popup_open)
@@ -172,7 +173,15 @@ fn modal(id: Id, margin: Margin) -> egui::Modal {
         )
 }
 
-fn primary(ui: &mut egui::Ui, text: &str, width: f32, focus: bool, notice: Option<&str>) -> bool {
+fn primary(
+    ui: &mut egui::Ui,
+    language: Language,
+    text: &str,
+    width: f32,
+    focus: bool,
+    notice: Option<&str>,
+) -> bool {
+    let width = super::button_width(language, ui.painter(), text, width, 34.0);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     if let Some(notice) = notice {
         mark(
@@ -1459,5 +1468,54 @@ mod tests {
                 .1,
             "VIVE Hubを終了してから、やり直してください"
         );
+    }
+}
+
+#[cfg(test)]
+mod lg5_layout_tests {
+    use super::*;
+    #[test]
+    fn lg5_actual_primary_keeps_japanese_width_and_expands_other_languages_from_its_right_edge() {
+        let text = "A deliberately long confirmation button";
+        for language in Language::ALL {
+            let context = egui::Context::default();
+            let mut right = 0.0;
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(700.0);
+                    right = ui.next_widget_position().x + ui.available_width();
+                    assert!(!primary(ui, language, text, 88.0, false, None));
+                },
+            );
+            let button = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Rect(shape) if shape.fill == INK && shape.rect.height() == 34.0 => {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .expect("actual primary button");
+            let label = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Text(shape) if shape.galley.text() == text => Some(shape),
+                    _ => None,
+                })
+                .expect("actual button label");
+            assert_eq!(button.right(), right);
+            if language == Language::Ja {
+                assert_eq!(button.width(), 88.0);
+            } else {
+                assert_eq!(button.width(), 88.0_f32.max(label.galley.size().x + 32.0));
+                assert!(button.contains_rect(Rect::from_min_size(label.pos, label.galley.size())));
+            }
+        }
     }
 }
