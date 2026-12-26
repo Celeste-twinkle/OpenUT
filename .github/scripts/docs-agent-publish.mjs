@@ -4,12 +4,12 @@ import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createGithubClient, SIGN } from './docs-agent-gate.mjs';
-import { assertClosingIssue, DOCS_BOT, hasSecrets, isInScope, marker, OUTCOMES, OWNER, parseMarkers, sanitize } from './docs-agent-lib.mjs';
+import { agentName, assertClosingIssue, DOCS_BOT, hasSecrets, isInScope, marker, MODEL, MODELS, OUTCOMES, OWNER, parseMarkers, sanitize } from './docs-agent-lib.mjs';
 import { FILE_BYTES, MAX_FILES, MAX_TOTAL_TOKENS, OUTPUT_BYTES } from './docs-agent-run.mjs';
 
 const REPO = 'Rytaryu/OpenUT';
 const SHA = /^[0-9a-f]{40}$/;
-const AGENT_SIGN = '— ドキュメント担当 (Gemini 4 Hydrogen)';
+const agentSign = (result) => `— ${agentName(result.model)}`;
 const PM = new Set(['no_change', 'input_too_large', 'secret', 'partial']);
 const SUCCESS = new Set(['pr', 'revised', 'answered']);
 const MANAGEMENT_LABELS = new Set(['backlog', 'needs-human', 'waiting', 'deferred', 'needs-triage']);
@@ -175,6 +175,7 @@ function artifact(resultDir, selected) {
     if (result.outcome === 'secret') return { result: { outcome: 'secret' }, files: new Map(), out: new Map() };
     if (result.target && (result.target.number !== selected.number || result.target.kind !== selected.kind)) invalid();
     if (result.baseSha && result.baseSha !== selected.baseSha) invalid();
+    if (result.model !== undefined && !Object.hasOwn(MODELS, result.model)) invalid();
     const files = new Map();
     const out = new Map();
     const walk = (root, prefix = '') => {
@@ -236,7 +237,7 @@ function metrics(result, url) {
   const tokens = validCount(total) && validCount(cached) && cached <= total
     ? `${total.toLocaleString('ja-JP')}（キャッシュを除くと ${(total - cached).toLocaleString('ja-JP')}。上限 ${MAX_TOTAL_TOKENS.toLocaleString('ja-JP')}）`
     : validCount(total) ? total : '不明';
-  return `実行: ${url}${Number.isFinite(result.elapsedMs) ? `（${(result.elapsedMs / 1000).toFixed(1)} 秒、トークン ${tokens}）` : ''}`;
+  return `実行: ${url}${Number.isFinite(result.elapsedMs) ? `（${(result.elapsedMs / 1000).toFixed(1)} 秒、トークン ${tokens}${result.model ? `、モデル ${result.model}` : ''}）` : ''}`;
 }
 
 function bounded(text, maximum) {
@@ -283,7 +284,7 @@ ${parts[2]}
 ## 次の担当へ
 - レビュー担当: \`docs/project/roles/docs.md\` の書き方の決まり、確かめていない機能を使えるものとして書いていないか、個人の情報、範囲（\`README.md\` と \`docs/guide/\` だけ）を見てください。
 
-担当: ドキュメント担当 (Gemini 4 Hydrogen)
+担当: ${agentName(result.model)}
 ${metrics(result, url)}。Gemini API の Antigravity agent で書いた（\`docs/design/docs-agent.md\`）。`;
   let body = render();
   for (const index of [0, 1, 2].sort((a, b) => parts[b].length - parts[a].length)) {
@@ -313,8 +314,8 @@ async function reportFailure({ gh, selected, result, outcome, repo, runId, url, 
   let suffix = state.prNumber ? `\n\n作成した PR: #${state.prNumber}` : '';
   if (state.operation) suffix += `\n完了できなかった操作: ${state.operation}`;
   if (selected.attempt >= 3 && !PM.has(outcome)) suffix += `\n\n3 回試したため、PM に渡します。\n${await history(gh, selected, outcome, repo, runId)}`;
-  else if (!pm) suffix += `\n\n${selected.attempt}/3 回目。30 分以上あけて、もう一度試します。`;
-  suffix += `\n\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome })}${pm ? `\n${marker('handback')}` : ''}\n\n${outcome === 'no_change' && state?.report ? AGENT_SIGN : SIGN}`;
+  else if (!pm) suffix += `\n\n${selected.attempt}/3 回目。30 分以上あけて、もう一度試します。${result.model && result.model !== MODEL ? `次は ${MODEL} で動かします。` : ''}`;
+  suffix += `\n\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome })}${pm ? `\n${marker('handback')}` : ''}\n\n${outcome === 'no_change' && state?.report ? agentSign(result) : SIGN}`;
   await comment(gh, selected.number, outcome === 'secret' ? bounded(body, 30_000 - suffix.length) + suffix
     : resultComment(body, result, suffix, sanitizeText));
   state.visible = true;
@@ -397,7 +398,7 @@ export async function runPublish({ gate, resultDir, gh, dispatchGh = gh, appSlug
         }
         const madeTree = await write(gh, 'POST', '/git/trees', { base_tree: baseTree, tree }, 'tree を作る');
         if (!SHA.test(madeTree?.sha ?? '')) throw new PublishError('tree の応答を確認する', 0);
-        const message = `${selected.kind === 'issue' ? commitSubject : `docs: レビューの指摘に対応 (#${selected.number})`}\n\nRole: ドキュメント担当 (Gemini 4 Hydrogen)\n${url}`;
+        const message = `${selected.kind === 'issue' ? commitSubject : `docs: レビューの指摘に対応 (#${selected.number})`}\n\nRole: ${agentName(result.model)}\n${url}`;
         const commit = await write(gh, 'POST', '/git/commits', { message, tree: madeTree.sha, parents: [selected.baseSha] }, 'commit を作る');
         if (!SHA.test(commit?.sha ?? '')) throw new PublishError('commit の応答を確認する', 0);
         state.commitSha = commit.sha;
@@ -417,10 +418,10 @@ export async function runPublish({ gate, resultDir, gh, dispatchGh = gh, appSlug
         await handoff(gh, state.prNumber, 'waiting', prClassification);
         await removeLabel(gh, selected.number, 'role:docs');
         await comment(gh, selected.number, resultComment(sanitizeText(out.get('report.md') ?? MISSING), result,
-          `\n\nPR: #${state.prNumber}\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome: 'pr' })}\n\n${AGENT_SIGN}`, sanitizeText));
+          `\n\nPR: #${state.prNumber}\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome: 'pr' })}\n\n${agentSign(result)}`, sanitizeText));
       } else {
         await comment(gh, selected.number, resultComment(sanitizeText(out.get('reply.md') ?? MISSING), result,
-          `\n\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome })}\n\n${AGENT_SIGN}`, sanitizeText));
+          `\n\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome })}\n\n${agentSign(result)}`, sanitizeText));
         state.visible = true;
         onProgress(state);
         await handoff(gh, selected.number, 'waiting');

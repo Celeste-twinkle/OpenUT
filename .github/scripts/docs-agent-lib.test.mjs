@@ -2,12 +2,31 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { closingIssues, closingIssuesIncludingCode, isHeld } from './handoff.mjs';
 import {
-  API_ORIGIN, DOCS_BOT, assertClosingIssue, badEntry, createApi, hasSecrets, isInScope,
-  listAll, marker, parseMarkers, redactSecrets, sanitize, secretSet,
+  API_ORIGIN, DOCS_BOT, MODEL, MODELS, agentName, assertClosingIssue, badEntry, createApi, hasSecrets, isInScope,
+  listAll, marker, parseMarkers, redactSecrets, sanitize, secretSet, trialModel,
 } from './docs-agent-lib.mjs';
 
 const key = 'synthetic-exact-key-354';
 const bot = (body, login = DOCS_BOT) => ({ user: { login }, body });
+
+test('signatures name the model, and only a listed model can be tried', () => {
+  assert.ok(Object.hasOwn(MODELS, MODEL));
+  assert.equal(agentName(), agentName(MODEL));
+  assert.equal(agentName('gemini-4-hydrogen'), 'ドキュメント担当 (Gemini 4 Hydrogen)');
+  assert.equal(agentName('gemini-helium'), 'ドキュメント担当 (Gemini Helium)');
+  for (const [body, expected] of [
+    ['担当: role:docs\n試すモデル: gemini-helium\n\n本文', 'gemini-helium'],
+    ['試すモデル:gemini-helium  \r\n本文', 'gemini-helium'],
+    ['試すモデル: gemini-4-carbon', null],
+    ['試すモデル: toString', null],
+    ['試すモデル: gemini-helium を使う', null],
+    ['本文の途中の 試すモデル: gemini-helium', null],
+    ['> 試すモデル: gemini-helium', null],
+    ['試すモデル:\ngemini-helium', null],
+    ['', null],
+    [null, null],
+  ]) assert.equal(trialModel(body), expected, JSON.stringify(body));
+});
 
 test('only exact-case README and safe Markdown descendants of docs/guide are writable', () => {
   for (const path of ['README.md', 'docs/guide/a.md', 'docs/guide/sub/b.md', 'docs/guide/a-b_2/c.d.md']) {

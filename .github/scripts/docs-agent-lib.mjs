@@ -8,6 +8,13 @@ export const REQUEST_TIMEOUT_MS = 30_000;
 export const LIST_PAGE_SIZE = 1000;
 export const MAX_LIST_PAGES = 100;
 export const LATE = '全体の時間の上限を過ぎたので、取り出さなかった';
+/** The Gemini models a run may use, with the names that signatures show. */
+export const MODELS = Object.freeze({
+  'gemini-4-hydrogen': 'Gemini 4 Hydrogen',
+  'gemini-helium': 'Gemini Helium',
+});
+/** The model of every ordinary run. Change only this line to switch or to go back. */
+export const MODEL = 'gemini-4-hydrogen';
 const MAX_DOWNLOAD_BYTES = 1 << 20;
 const MAX_REDIRECTS = 3;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -243,6 +250,18 @@ export function redactSecrets(text, { key = '' } = {}) {
   let value = secretSet({ key }).redact(String(text ?? ''));
   for (const pattern of SECRET_SHAPES) value = value.replace(new RegExp(pattern.source, pattern.flags), '***');
   return value;
+}
+
+/** The documentation role as signatures show it, with the model that did the work. */
+export const agentName = (model = MODEL) => `ドキュメント担当 (${MODELS[model]})`;
+
+/**
+ * The model that an owner's Issue asks to try, from its line `試すモデル: <ID>`.
+ * Only the models listed above count; anything else means the ordinary model.
+ */
+export function trialModel(body) {
+  const id = /^試すモデル:[ \t]*(\S+)[ \t]*$/m.exec(body ?? '')?.[1];
+  return id !== undefined && Object.hasOwn(MODELS, id) ? id : null;
 }
 
 export const OWNER = 'Rytaryu';
