@@ -221,6 +221,7 @@ fn feature_frame_is_invariant_to_world_yaw_and_horizontal_translation() {
                 .map(|i| [0.01 * (i as f64).sin(), 0.02 * (i as f64).cos(), -0.01])
                 .collect(),
         ),
+        factor: None,
         range: None,
     };
     let original_output = frozen.predict(&frame).unwrap();

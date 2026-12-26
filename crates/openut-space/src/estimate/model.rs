@@ -96,6 +96,7 @@ pub(super) struct Pair {
     squared_target: f64,
     weight: f64,
     theta: [f64; 8],
+    factor: Option<([[f64; 8]; 8], f64)>,
     samples: u64,
     outliers: u64,
     last_observed_us: Option<u64>,
@@ -125,6 +126,7 @@ impl Pair {
             squared_target: 0.0,
             weight: 0.0,
             theta: [0.0; 8],
+            factor: None,
             samples: 0,
             outliers: 0,
             last_observed_us: None,
@@ -165,6 +167,16 @@ impl Pair {
 
     pub(super) fn theta(&self) -> [f64; 8] {
         self.theta
+    }
+
+    pub(super) fn mixture(&self) -> Option<JointMix> {
+        let (lower, weight) = self.factor?;
+        Some(JointMix {
+            theta: self.theta,
+            sigma: self.sigma(),
+            lower,
+            weight,
+        })
     }
 
     pub(super) fn last_errors(&self) -> [Option<ScoreError>; 2] {
@@ -345,8 +357,9 @@ impl Pair {
             for (i, row) in matrix.iter_mut().enumerate() {
                 row[i] += params.ridge * weight;
             }
-            if let Some(theta) = solve(matrix, rhs) {
+            if let Some((theta, lower)) = solve_factored(matrix, rhs) {
                 self.theta = theta;
+                self.factor = (params.ood_mix != 0.0).then_some((lower, weight));
             }
             self.last_solve_us = Some(sample.at_us);
         }
@@ -419,7 +432,34 @@ pub(super) fn predict(theta: [f64; 8], reference: &Reference, rotation: Quat) ->
 
 /// Cholesky factorization, forward substitution, then back substitution.
 /// Singular, indefinite and non-finite systems leave the previous fit intact.
+/// A fixed joint fit and the factor retained by that exact coefficient solve.
+#[derive(Clone, Debug)]
+pub(super) struct JointMix {
+    pub(super) theta: [f64; 8],
+    pub(super) sigma: f64,
+    lower: [[f64; 8]; 8],
+    weight: f64,
+}
+impl JointMix {
+    pub(super) fn leverage(&self, reference: &Reference, rotation: Quat) -> Option<f64> {
+        let mut sum = 0.0;
+        for mut row in design(reference, rotation) {
+            for i in 0..8 {
+                row[i] = (row[i] - (0..i).map(|j| self.lower[i][j] * row[j]).sum::<f64>())
+                    / self.lower[i][i];
+            }
+            sum += row.iter().map(|x| x * x).sum::<f64>();
+        }
+        let value = self.weight * sum / 8.0;
+        value.is_finite().then_some(value)
+    }
+}
+
+#[cfg(test)]
 fn solve(matrix: [[f64; 8]; 8], rhs: [f64; 8]) -> Option<[f64; 8]> {
+    solve_factored(matrix, rhs).map(|(solution, _)| solution)
+}
+fn solve_factored(matrix: [[f64; 8]; 8], rhs: [f64; 8]) -> Option<([f64; 8], [[f64; 8]; 8])> {
     let mut lower = [[0.0; 8]; 8];
     for i in 0..8 {
         for j in 0..=i {
@@ -446,7 +486,10 @@ fn solve(matrix: [[f64; 8]; 8], rhs: [f64; 8]) -> Option<[f64; 8]> {
         solution[i] =
             (forward[i] - (i + 1..8).map(|j| lower[j][i] * solution[j]).sum::<f64>()) / lower[i][i];
     }
-    solution.into_iter().all(f64::is_finite).then_some(solution)
+    solution
+        .into_iter()
+        .all(f64::is_finite)
+        .then_some((solution, lower))
 }
 
 #[cfg(test)]
@@ -814,5 +857,33 @@ mod tests {
                 assert!((error.hold - (held - sample.position)).norm() < 1e-9);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::*;
+    #[test]
+    fn joint_leverage_adds_the_three_axis_quadratics_and_divides_by_eight() {
+        let lower =
+            std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 2.0 } else { 0.0 }));
+        let joint = JointMix {
+            theta: [0.0; 8],
+            sigma: 0.0,
+            lower,
+            weight: 3.0,
+        };
+        let reference = Reference {
+            id: super::super::ReferenceId::Hmd,
+            at_us: 0,
+            position: Vec3::new(0.0, 1.6, 0.0),
+            rotation: Quat::IDENTITY,
+            valid: true,
+            worn: Some(true),
+        };
+        let rows = design(&reference, Quat::IDENTITY);
+        let manual = 3.0 * rows.iter().flatten().map(|x| x * x / 4.0).sum::<f64>() / 8.0;
+        assert!((joint.leverage(&reference, Quat::IDENTITY).unwrap() - manual).abs() < 1e-9);
+        assert_ne!(manual, manual / 3.0);
     }
 }
