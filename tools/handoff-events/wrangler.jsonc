@@ -1,12 +1,22 @@
 {
   // Deployed by Cloudflare Workers Builds from this directory (root directory:
-  // tools/handoff-events). No secret and no variable is needed.
+  // tools/handoff-events). No secret is needed.
+  //
+  // Set every variable of the Worker in "vars" below, not in the Cloudflare
+  // dashboard: `wrangler deploy` deletes a dashboard variable that is not
+  // listed here. The deploy of 2026-12-23 deleted COOLDOWN_SEC that way, and
+  // the cooldown fell back to the 10 minutes of src/app.mjs.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "openut-handoff-events",
   "main": "src/worker.mjs",
   "compatibility_date": "2026-06-01",
   "workers_dev": true,
   "preview_urls": false,
+  "vars": {
+    // Seconds between two deliveries to the same subscriber. Production uses
+    // 4 hours (D-288); src/app.mjs defaults to 10 minutes.
+    "COOLDOWN_SEC": "14400"
+  },
   "durable_objects": {
     "bindings": [{ "name": "HUB", "class_name": "HandoffHub" }]
   },

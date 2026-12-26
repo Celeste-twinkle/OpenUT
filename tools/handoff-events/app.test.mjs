@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { canonicalJson, createApp, DEFAULT_CONFIG, EVENT_NAME, sign, subscriptionId } from './src/app.mjs';
 
@@ -919,4 +920,12 @@ test('a stop between the writes that record a delivery never sends its reports a
     );
     assert.deepEqual((await g.app.status()).roles.impl.pending, [], `stop after write ${n + 1}: nothing is left`);
   }
+});
+
+test('the deployed Worker takes the production cooldown from wrangler.jsonc', async () => {
+  // `wrangler deploy` deletes a variable that exists only in the Cloudflare
+  // dashboard, so the 4 hours of D-288 must be listed in the file it deploys.
+  const source = await readFile(new URL('./wrangler.jsonc', import.meta.url), 'utf8');
+  const config = JSON.parse(source.replace(/^\s*\/\/.*$/gm, ''));
+  assert.equal(config.vars?.COOLDOWN_SEC, '14400');
 });
