@@ -1,15 +1,17 @@
 //! Desktop exit decisions, independent of the native window and runtime worker.
 
+use openut::failure::Failure as AppFailure;
+
 pub(super) use openut::early_error::DesktopEnd as End;
 
 pub(super) struct ShellOutcome {
-    pub(super) result: Result<End, String>,
+    pub(super) result: Result<End, AppFailure>,
     pub(super) state: openut::early_error::DesktopState,
 }
 
 /// Preserve the lifetime/exit observations even when native teardown fails.
 pub(super) fn capture_shell(
-    run: impl FnOnce(&mut openut::early_error::DesktopState) -> Result<End, String>,
+    run: impl FnOnce(&mut openut::early_error::DesktopState) -> Result<End, AppFailure>,
 ) -> ShellOutcome {
     let mut state = openut::early_error::DesktopState::default();
     let result = run(&mut state);
@@ -214,7 +216,7 @@ mod tests {
                     state.window_opened = window.openings > 0;
                     state.end = end;
                     // This error stands for the native close barrier, after the UI ends.
-                    Err("ウィンドウを閉じられませんでした。".to_owned())
+                    Err("ウィンドウを閉じられませんでした。".into())
                 });
                 assert!(outcome.result.is_err());
                 assert_eq!(outcome.state.window_opened, opened);
@@ -227,7 +229,12 @@ mod tests {
                     updated: false,
                 };
                 assert_eq!(
-                    message(context, outcome.result.as_ref().unwrap_err()).is_some(),
+                    message(
+                        openut::language::Language::Ja,
+                        context,
+                        outcome.result.as_ref().unwrap_err()
+                    )
+                    .is_some(),
                     end == End::RuntimeFinished
                 );
             }
@@ -245,7 +252,7 @@ mod tests {
             state.window_opened = true;
             // The worker stops before a final End response or native teardown completes.
             state.end = dialog.state().end_choice.unwrap_or(End::RuntimeFinished);
-            Err("処理が途中で終了しました。".to_owned())
+            Err("処理が途中で終了しました。".into())
         });
         assert_eq!(outcome.state.end, End::UserQuit);
         dialog.power_failed();

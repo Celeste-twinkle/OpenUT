@@ -212,7 +212,11 @@ fn spawn_and_wait_errors_do_not_trigger_an_automatic_restart() {
         let failure = after_close_with(&launch(), false, &mut host, || {}).unwrap_err();
         assert_eq!(failure, Failure::Spawn { kind, code: None });
         assert_eq!(host.attempts, 1);
-        assert!(!failure.message().contains("synthetic private path"));
+        assert!(
+            !failure
+                .message(Language::Ja)
+                .contains("synthetic private path")
+        );
     }
     let mut host = FakeHost::new([Err(io::Error::other("synthetic detail"))]);
     let failure = after_close_with(&launch(), false, &mut host, || {}).unwrap_err();
@@ -224,7 +228,7 @@ fn spawn_and_wait_errors_do_not_trigger_an_automatic_restart() {
         }
     );
     assert_eq!(host.attempts, 1);
-    assert!(!failure.message().contains("synthetic detail"));
+    assert!(!failure.message(Language::Ja).contains("synthetic detail"));
 }
 
 #[test]
@@ -264,7 +268,7 @@ fn restart_failures_use_the_approved_lines_and_notify_exactly_once() {
         ),
     ] {
         let mut notices = Vec::new();
-        failure.notify_with(|text| notices.push(text.to_owned()));
+        failure.notify_with(Language::Ja, |text| notices.push(text.to_owned()));
         assert_eq!(notices, vec![message]);
     }
 }
@@ -274,7 +278,9 @@ fn an_early_failure_is_reported_only_by_the_restarted_child_with_the_console_lin
     let line = "VIVE Hubのサーバーが動いています。";
     for restarted in [false, true] {
         let mut notices = Vec::new();
-        notify_early_error_with(restarted, line, |text| notices.push(text.to_owned()));
+        notify_early_error_with(Language::Ja, restarted, line, |text| {
+            notices.push(text.to_owned())
+        });
         if restarted {
             assert_eq!(
                 notices,

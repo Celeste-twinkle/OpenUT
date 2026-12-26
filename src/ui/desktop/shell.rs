@@ -1,3 +1,4 @@
+use openut::failure::Failure as AppFailure;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -74,7 +75,7 @@ fn finish_native_desktop<T>(
     desktop: T,
     event_loop: &mut EventLoop<UserEvent>,
     cleanup: &mut DesktopCleanup,
-) -> Result<(), String> {
+) -> Result<(), AppFailure> {
     let proxy = event_loop.create_proxy();
     let marker = UserEvent::RequestRepaint {
         viewport_id: cleanup_id(),
@@ -418,7 +419,7 @@ pub(in crate::ui) fn run(
     viewport: egui::ViewportBuilder,
     draw: impl FnMut(&mut egui::Ui, u32) + 'static,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
-) -> Result<(), String> {
+) -> Result<(), AppFailure> {
     run_until(title, viewport, draw, refresh, None).map(|_| ())
 }
 
@@ -429,7 +430,7 @@ pub(super) fn run_until(
     draw: impl FnMut(&mut egui::Ui, u32) + 'static,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
-) -> Result<End, String> {
+) -> Result<End, AppFailure> {
     run_inner(title, viewport, draw, refresh, finished, None, None).result
 }
 
@@ -496,16 +497,18 @@ fn run_inner_result(
         Option<&openut::single_instance::DesktopGuard>,
     ),
     state: &mut openut::early_error::DesktopState,
-) -> Result<End, String> {
+) -> Result<End, AppFailure> {
     let (trial, instance) = runtime;
     let activation = openut::restart::foreground::startup();
     let font_definitions = fonts::load()?;
     let mut event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
-        .map_err(|error| format!("ウィンドウを表示できませんでした。{error}"))?;
+        .map_err(|error| AppFailure::WindowDisplay {
+            reason: error.to_string(),
+        })?;
     let window = Rc::new(Window::default());
     let window_for_app = Rc::clone(&window);
-    let icon = Arc::new(window_image(None)?);
+    let icon = Arc::new(window_image(None).map_err(AppFailure::Raw)?);
     let window_frame = WindowFrame::default();
     let (send, actions) = mpsc::channel();
     let frame_send = send.clone();
@@ -570,11 +573,15 @@ fn run_inner_result(
     state.window_opened = desktop.window.state.borrow().openings > 0;
     state.end = end_choice.or(end).unwrap_or_default();
     finish_native_desktop(desktop, &mut event_loop, &mut DesktopCleanup::default())?;
-    run_result.map_err(|error| format!("ウィンドウを表示できませんでした。{error}"))?;
+    run_result.map_err(|error| AppFailure::WindowDisplay {
+        reason: error.to_string(),
+    })?;
     if let Some(error) = window_error {
-        return Err(format!("ウィンドウを表示できませんでした。{error}"));
+        return Err(AppFailure::WindowDisplay {
+            reason: error.to_string(),
+        });
     }
-    end.ok_or_else(|| "ウィンドウの処理が途中で終了しました。".to_owned())
+    end.ok_or(AppFailure::NativeCleanup)
 }
 
 fn shell_wake_id() -> ViewportId {

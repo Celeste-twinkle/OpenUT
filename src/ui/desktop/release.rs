@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use openut::config::ReleaseSettings;
 use openut::driver_reg;
+use openut::language::Language;
 use openut::report::{Environment, KnownValues, SecretKind};
 use openut::report_io::{ReportError, ReportRequest, ReportResult};
 use openut::steamvr_settings::{HubDriverError, HubDriverState, HubToggle};
@@ -259,7 +260,7 @@ impl ReleaseDesktop {
         changed
     }
 
-    pub(super) fn action(&mut self, action: Action, state: &mut SettingsState) {
+    pub(super) fn action(&mut self, language: Language, action: Action, state: &mut SettingsState) {
         let release = &mut state.release;
         match action {
             Action::Check(value) => {
@@ -370,7 +371,7 @@ impl ReleaseDesktop {
                     let mut request = request;
                     let mut hub = openut::hub_process::HubProcess;
                     request.environment.hub_running = hub.check(&hub_names);
-                    openut::report_io::create_report(request)
+                    openut::report_io::create_report(language, request)
                 }));
             }
             Action::Update => {
@@ -581,7 +582,7 @@ mod tests {
             state.release.install_worker_active = true;
             let previous = state.release.clone();
             let mut desktop = ReleaseDesktop::new(None, false, &state.release);
-            desktop.action(Action::Beta(!beta), &mut state);
+            desktop.action(Language::Ja, Action::Beta(!beta), &mut state);
             assert_eq!(state.release, previous);
             assert_eq!(state.save_error, Some(SettingRow::UpdateBeta));
         }

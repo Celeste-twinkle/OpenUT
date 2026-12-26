@@ -10,6 +10,7 @@ use openut_dongle::record::session::{self, Segment};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
+use crate::language::Language;
 use crate::report::{
     self, AttemptOmission, AttemptSelection, Environment, KnownValues, LogInput, Omission,
     PreparedBundle,
@@ -44,7 +45,7 @@ pub enum ReportError {
 
 impl fmt::Display for ReportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("ファイルを作れませんでした")
+        formatter.write_str(crate::text::report::file_failed(Language::Ja))
     }
 }
 
@@ -52,11 +53,15 @@ impl std::error::Error for ReportError {}
 
 /// Call on a worker thread after the user presses the report button.
 /// This module has no transport or upload operation.
-pub fn create_report(request: ReportRequest) -> Result<ReportResult, ReportError> {
-    create_report_with(request, open_explorer)
+pub fn create_report(
+    language: Language,
+    request: ReportRequest,
+) -> Result<ReportResult, ReportError> {
+    create_report_with(language, request, open_explorer)
 }
 
 pub(crate) fn create_report_with(
+    language: Language,
     request: ReportRequest,
     open: impl FnOnce(&Path) -> bool,
 ) -> Result<ReportResult, ReportError> {
@@ -131,7 +136,7 @@ pub(crate) fn create_report_with(
     bundle.omissions.extend(initial_omissions);
     bundle.omissions.sort_by_key(|item| *item as u8);
     bundle.omissions.dedup();
-    let bytes = bundle_zip(&mut bundle, report::ZIP_BYTES)?;
+    let bytes = bundle_zip(language, &mut bundle, report::ZIP_BYTES)?;
     fs::create_dir_all(&request.reports_dir).map_err(|_| ReportError::Io)?;
     let name = format!("OpenUT-report-{}", report::utc_stamp(request.now_ms, false));
     let path = request.reports_dir.join(format!("{name}.zip"));
@@ -246,30 +251,35 @@ fn collect_attempts(
     selection
 }
 
-fn bundle_zip(bundle: &mut PreparedBundle, limit: usize) -> Result<Vec<u8>, ReportError> {
-    bundle_zip_with(bundle, limit, report::RECORD_BYTES, zip_bytes)
+fn bundle_zip(
+    language: Language,
+    bundle: &mut PreparedBundle,
+    limit: usize,
+) -> Result<Vec<u8>, ReportError> {
+    bundle_zip_with(language, bundle, limit, report::RECORD_BYTES, zip_bytes)
 }
 
 fn bundle_zip_with(
+    language: Language,
     bundle: &mut PreparedBundle,
     limit: usize,
     recording_limit: usize,
-    mut encode: impl FnMut(&PreparedBundle) -> Result<Vec<u8>, ReportError>,
+    mut encode: impl FnMut(Language, &PreparedBundle) -> Result<Vec<u8>, ReportError>,
 ) -> Result<Vec<u8>, ReportError> {
-    let mut bytes = encode(bundle)?;
+    let mut bytes = encode(language, bundle)?;
     for reduced in [recording_limit / 2, recording_limit / 4] {
         if bytes.len() <= limit || !bundle.includes_recording {
             break;
         }
         bundle.limit_recordings(reduced);
-        bytes = encode(bundle)?;
+        bytes = encode(language, bundle)?;
     }
     if bytes.len() > limit && bundle.includes_recording {
         bundle.omit_recording_for_size();
-        bytes = encode(bundle)?;
+        bytes = encode(language, bundle)?;
     }
     while bytes.len() > limit && bundle.omit_oldest_attempt_for_size() {
-        bytes = encode(bundle)?;
+        bytes = encode(language, bundle)?;
     }
     if bytes.len() > limit {
         return Err(ReportError::TooLarge);
@@ -277,7 +287,7 @@ fn bundle_zip_with(
     Ok(bytes)
 }
 
-fn zip_bytes(bundle: &PreparedBundle) -> Result<Vec<u8>, ReportError> {
+fn zip_bytes(language: Language, bundle: &PreparedBundle) -> Result<Vec<u8>, ReportError> {
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
@@ -294,7 +304,7 @@ fn zip_bytes(bundle: &PreparedBundle) -> Result<Vec<u8>, ReportError> {
         .start_file("README.txt", options)
         .map_err(|_| ReportError::Io)?;
     writer
-        .write_all(bundle.readme().as_bytes())
+        .write_all(bundle.readme(language).as_bytes())
         .map_err(|_| ReportError::Io)?;
     writer
         .finish()

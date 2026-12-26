@@ -36,6 +36,72 @@ fn archive_entries(bytes: Vec<u8>) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
+fn report_language_changes_only_readme_and_keeps_other_archive_files_identical() -> io::Result<()> {
+    let mut original_files = None;
+    for language in Language::ALL {
+        let directory = TestDirectory::new()?;
+        let result = create_report_with(language, request(&directory.0), |_| false).unwrap();
+        let entries = archive_entries(fs::read(result.path)?);
+        let readme = entries
+            .iter()
+            .find(|(name, _)| name == "README.txt")
+            .unwrap();
+        let prefix: &[u8] = if language == Language::Ja {
+            "OpenUTの問題の報告\n".as_bytes()
+        } else {
+            b"OpenUT problem report\n"
+        };
+        assert!(readme.1.starts_with(prefix));
+        let files: Vec<_> = entries
+            .into_iter()
+            .filter(|(name, _)| name != "README.txt")
+            .collect();
+        assert!(!files.is_empty());
+        if let Some(original) = &original_files {
+            assert_eq!(&files, original);
+        } else {
+            original_files = Some(files);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zip_budget_rebuilds_keep_the_selected_report_language() {
+    let mut bundle = PreparedBundle {
+        entries: Vec::new(),
+        omissions: Vec::new(),
+        omitted_record_lines: 0,
+        omitted_log_lines: 0,
+        includes_recording: false,
+        created_ms: NOW,
+        recordings: Vec::new(),
+        attempts: (0..2)
+            .map(|index| report::AttemptSummary {
+                name: format!("calibration-attempts/synthetic-{index}.json"),
+                started_ms: NOW,
+                end: crate::calib_attempt::AttemptEnd::Completed,
+                has_after: false,
+            })
+            .collect(),
+        attempt_omissions: Default::default(),
+    };
+    let mut seen = Vec::new();
+    let bytes = bundle_zip_with(Language::Ko, &mut bundle, 1, 100, |language, bundle| {
+        seen.push(language);
+        let readme = bundle.readme(language);
+        assert!(readme.starts_with("OpenUT problem report\n"));
+        assert!(!readme.contains("完了") && !readme.contains("除きました"));
+        Ok(vec![0; if bundle.attempts.is_empty() { 1 } else { 2 }])
+    })
+    .unwrap();
+    assert_eq!(bytes, [0]);
+    assert_eq!(seen, [Language::Ko; 3]);
+    assert!(bundle.attempts.is_empty());
+    assert_eq!(bundle.attempt_omissions[&AttemptOmission::Size], 2);
+}
+
+#[test]
 fn report_zip_excludes_motion_record_names_and_synthetic_room_coordinates() -> io::Result<()> {
     use crate::motion_record::{AngularVelocity, Header, Pose, Row, Settings};
 
@@ -90,7 +156,7 @@ fn report_zip_excludes_motion_record_names_and_synthetic_room_coordinates() -> i
     }
     fs::write(&path, &original)?;
     fs::write(directory.0.join("config.toml"), "[record]\nmotion = true\n")?;
-    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     let entries = archive_entries(fs::read(result.path)?);
     assert!(entries.iter().all(|(name, _)| !name.contains("motion")));
     let environment = entries
@@ -144,7 +210,7 @@ fn report_zip_keeps_space_change_magnitudes_without_origin_or_universe_values() 
     input
         .known_values
         .add(SecretKind::Universe, saved.universe_hash.to_string());
-    let result = create_report_with(input, |_| true).unwrap();
+    let result = create_report_with(Language::Ja, input, |_| true).unwrap();
     let entries = archive_entries(fs::read(result.path)?);
     let exported = entries
         .iter()
@@ -199,7 +265,7 @@ fn report_zip_selects_only_app_logs_and_never_walks_other_private_directories() 
     input.known_values.add(SecretKind::Pc, "AB");
     input.known_values.add(SecretKind::User, "cd");
     let opened = AtomicBool::new(false);
-    let result = create_report_with(input, |path| {
+    let result = create_report_with(Language::Ja, input, |path| {
         assert!(path.is_file());
         opened.store(true, Ordering::Relaxed);
         true
@@ -260,7 +326,7 @@ fn a_sixth_report_removes_only_the_oldest_completed_report() -> io::Result<()> {
         reports.join("OpenUT-report-20261201-000000.partial"),
         b"keep",
     )?;
-    create_report_with(request(&directory.0), |_| false).unwrap();
+    create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     let names: Vec<_> = reports
         .read_dir()?
         .flatten()
@@ -283,10 +349,10 @@ fn a_sixth_report_removes_only_the_oldest_completed_report() -> io::Result<()> {
 fn creating_twice_in_the_same_second_keeps_the_first_bundle_and_leaves_no_partial() -> io::Result<()>
 {
     let directory = TestDirectory::new()?;
-    let first = create_report_with(request(&directory.0), |_| false).unwrap();
+    let first = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     let bytes = fs::read(&first.path)?;
     assert_eq!(
-        create_report_with(request(&directory.0), |_| panic!(
+        create_report_with(Language::Ja, request(&directory.0), |_| panic!(
             "must not open after failure"
         ))
         .unwrap_err(),
@@ -409,7 +475,7 @@ fn active_snapshot_keeps_written_ticks_and_omits_the_incomplete_last_line() -> i
         .unwrap(),
     );
     write_session(&dongle, "20261206-120000", 1, &bytes)?;
-    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     let entries = archive_entries(fs::read(result.path)?);
     let entry = entries
         .iter()
@@ -648,7 +714,7 @@ fn zip_retries_smaller_budgets_on_the_same_checked_snapshot_before_omitting_it()
     .unwrap();
     bundle.limit_recordings(10_000);
     let mut sizes = Vec::new();
-    let bytes = bundle_zip_with(&mut bundle, 1, 10_000, |bundle| {
+    let bytes = bundle_zip_with(Language::Ja, &mut bundle, 1, 10_000, |_language, bundle| {
         sizes.push(
             bundle
                 .entries
@@ -768,7 +834,7 @@ fn a_tick_written_after_the_report_request_is_included_in_the_zip() -> io::Resul
     drop(writer);
     let original = fs::read(&path)?;
 
-    let result = create_report_with(pending, |_| false).unwrap();
+    let result = create_report_with(Language::Ja, pending, |_| false).unwrap();
     assert!(result.includes_recording);
     let entries = archive_entries(fs::read(result.path)?);
     let (_, bytes) = entries
@@ -898,7 +964,7 @@ fn newest_two_sessions_include_recent_records_and_ignore_manual_and_private_name
     )?;
     write_session(&dongle, "20261206-130000", 1, &completed_recording(NOW + 1))?;
     write_session(&dongle, "PRIVATE-PC", 1, &completed_recording(NOW))?;
-    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     assert!(result.includes_recording);
     let entries = archive_entries(fs::read(result.path)?);
     let records: Vec<_> = entries
@@ -939,13 +1005,16 @@ fn an_export_check_failure_omits_the_recording_and_keeps_other_information() -> 
     );
     bytes.push(b'\n');
     write_session(&dongle, "20261206-120000", 1, &bytes)?;
-    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     assert!(!result.includes_recording);
     assert!(result.omissions.contains(&Omission::RecordingPrivacy));
     let entries = archive_entries(fs::read(result.path)?);
     assert!(entries.iter().all(|(name, _)| !name.starts_with("dongle/")));
-    assert!(entries.iter().any(|(name, bytes)| name == "README.txt"
-        && String::from_utf8_lossy(bytes).contains(Omission::RecordingPrivacy.message())));
+    assert!(entries.iter().any(|(name, bytes)| {
+        name == "README.txt"
+            && String::from_utf8_lossy(bytes)
+                .contains(Omission::RecordingPrivacy.message(Language::Ja))
+    }));
     Ok(())
 }
 
@@ -984,9 +1053,9 @@ fn oversized_zip_is_rebuilt_without_the_recording() {
     };
     let mut expected = make();
     expected.omit_recording_for_size();
-    let limit = zip_bytes(&expected).unwrap().len();
+    let limit = zip_bytes(Language::Ja, &expected).unwrap().len();
     let mut bundle = make();
-    let bytes = bundle_zip(&mut bundle, limit).unwrap();
+    let bytes = bundle_zip(Language::Ja, &mut bundle, limit).unwrap();
     assert!(bytes.len() <= limit);
     assert!(!bundle.includes_recording);
     assert!(bundle.omissions.contains(&Omission::RecordingSize));
@@ -996,7 +1065,7 @@ fn oversized_zip_is_rebuilt_without_the_recording() {
             .all(|(name, _)| !name.starts_with("dongle/"))
     );
     assert_eq!(
-        bundle_zip(&mut bundle, 1).unwrap_err(),
+        bundle_zip(Language::Ja, &mut bundle, 1).unwrap_err(),
         ReportError::TooLarge
     );
 }
@@ -1012,7 +1081,7 @@ fn an_existing_partial_owned_by_another_request_is_not_deleted() -> io::Result<(
     ));
     fs::write(&partial, b"another request is still writing")?;
     assert_eq!(
-        create_report_with(request(&directory.0), |_| false).unwrap_err(),
+        create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap_err(),
         ReportError::Io
     );
     assert_eq!(fs::read(partial)?, b"another request is still writing");
@@ -1030,7 +1099,7 @@ fn persisted_disconnected_names_are_used_for_redaction_but_the_private_table_is_
         directory.0.join("logs/openut-20261206.log"),
         "SYNTHETIC-OLD-SERIAL-584 0123456789 01:23:45:67:89\n",
     )?;
-    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
     let entries = archive_entries(fs::read(result.path)?);
     assert!(entries.iter().any(|(name, _)| name.starts_with("logs/")));
     for (name, bytes) in entries {
@@ -1059,7 +1128,7 @@ fn corrupt_unreadable_or_oversized_private_inventory_omits_logs_without_copying_
             1 => fs::create_dir(&path)?,
             _ => fs::write(&path, vec![b'x'; 65_537])?,
         }
-        let result = create_report_with(request(&directory.0), |_| false).unwrap();
+        let result = create_report_with(Language::Ja, request(&directory.0), |_| false).unwrap();
         assert!(result.omissions.contains(&Omission::LogsPrivacy));
         for (name, bytes) in archive_entries(fs::read(result.path)?) {
             assert!(!name.starts_with("logs/"));

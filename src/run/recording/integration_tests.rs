@@ -164,7 +164,7 @@ fn report_the_current_session_of_a_default_live_runtime() {
         thread::sleep(Duration::from_millis(2));
     }
     let request = report_request(&directory.0, directory.0.join("reports"), live.wall_ms);
-    let report = create_report_with(request, |_| false).unwrap();
+    let report = create_report_with(crate::language::Language::Ja, request, |_| false).unwrap();
     assert!(report.includes_recording);
     let recordings = reported_recordings(&report.path);
     assert_eq!(recordings.len(), 1);
@@ -297,7 +297,8 @@ fn reports_created_while_segments_are_compressed_keep_every_row() {
                 let last = finished();
                 let reports = directory.0.join(format!("reports-{index}"));
                 let request = report_request(&directory.0, reports, report_at);
-                let report = create_report_with(request, |_| false).unwrap();
+                let report =
+                    create_report_with(crate::language::Language::Ja, request, |_| false).unwrap();
                 assert!(report.includes_recording, "report {index}");
                 let recordings = reported_recordings(&report.path);
                 assert_eq!(recordings.len(), 1);

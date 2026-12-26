@@ -65,14 +65,14 @@ fn readme_omission_lines_name_the_affected_export_files() {
         attempts: Vec::new(),
         attempt_omissions: Default::default(),
     };
-    let readme = bundle.readme();
+    let readme = bundle.readme(Language::Ja);
     assert!(readme.contains("environment.txt は、個人の情報を除けなかったため、入れていません\n"));
     assert!(readme.contains("個人の情報を除けなかった dongle/ のファイルは入れていません\n"));
     assert!(readme.contains("dongle/20261206-000000.jsonl の先頭から12行を除きました。\n"));
     assert!(readme.contains("範囲（UTC）: 2026-12-05 23:59:59 ～ 2026-12-06 00:00:00"));
     assert!(readme.contains("締めの行: なし"));
     assert_eq!(
-        Omission::RecordingSize.message(),
+        Omission::RecordingSize.message(Language::Ja),
         "大きさの上限を超える dongle/ のファイルは入れていません"
     );
 }
@@ -104,7 +104,7 @@ fn readme_keeps_timestamp_and_contents_without_removed_instructions() {
         } else {
             "OpenUTの問題の報告\n作成日時（UTC）: 2026-12-06 00:00:00\n\n中身:\nREADME.txt\n"
         };
-        assert_eq!(bundle.readme(), expected);
+        assert_eq!(bundle.readme(Language::Ja), expected);
     }
 }
 
@@ -522,7 +522,7 @@ fn generated_session_names_cannot_copy_private_or_path_like_names() {
     .unwrap();
     assert!(!bundle.includes_recording);
     assert!(bundle.omissions.contains(&Omission::RecordingPrivacy));
-    assert!(!bundle.readme().contains("PRIVATE-PC"));
+    assert!(!bundle.readme(Language::Ja).contains("PRIVATE-PC"));
 }
 
 fn two_session_bundle() -> PreparedBundle {
@@ -697,7 +697,7 @@ fn short_wifi_fields_never_reappear_in_a_replayed_export_or_a_secret_log() {
     )
     .unwrap();
     assert!(bundle.includes_recording);
-    assert!(!bundle.readme().contains("体の動き"));
+    assert!(!bundle.readme(Language::Ja).contains("体の動き"));
     assert!(
         bundle
             .entries

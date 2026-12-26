@@ -17,6 +17,8 @@ use openut_space::{AxisMap, BodyOrigin, BodyRotation, Handedness, SignedAxis};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+use crate::language::Language;
+
 mod estimate;
 mod release;
 pub use release::ReleaseSettings;
@@ -1092,6 +1094,7 @@ impl WatchConfig {
 
     /// Saves the user selections and keeps all other TOML settings in the file.
     pub fn save_selections(
+        language: Language,
         path: &Path,
         log_dir: Option<&Path>,
         notify: NotifyConfig,
@@ -1121,8 +1124,10 @@ impl WatchConfig {
         notifications.insert("desktop".to_owned(), Value::Boolean(notify.desktop));
 
         let settings = toml::to_string_pretty(&table).map_err(|_| invalid_config())?;
-        let contents =
-            format!("# OpenUT の設定。OpenUT が書き直すと、コメントは消えます。\n\n{settings}");
+        let contents = format!(
+            "{}\n\n{settings}",
+            crate::text::report::config_comment(language)
+        );
         crate::paths::replace_file(path, contents.as_bytes())
     }
 
@@ -2475,7 +2480,7 @@ mod tests {
         let directory = TestDirectory::new().unwrap();
         let path = directory.0.join("config.toml");
         fs::write(&path, "watch.hmd_distance = true").unwrap();
-        WatchConfig::save_selections(&path, None, NotifyConfig::default()).unwrap();
+        WatchConfig::save_selections(Language::Ja, &path, None, NotifyConfig::default()).unwrap();
         assert!(WatchConfig::read(Some(&path)).0.hmd_distance);
         for invalid in ["'true'", "1", "[]"] {
             fs::write(&path, format!("watch.hmd_distance = {invalid}")).unwrap();
@@ -2539,7 +2544,7 @@ mod tests {
             desktop: false,
         };
         let selected = Path::new("synthetic-logs");
-        WatchConfig::save_selections(&path, Some(selected), notify)?;
+        WatchConfig::save_selections(Language::Ja, &path, Some(selected), notify)?;
 
         let text = fs::read_to_string(&path)?;
         assert!(text.starts_with('#'));
@@ -2552,7 +2557,7 @@ mod tests {
         assert_eq!(watch.notify, notify);
         assert_eq!(watch.engine.rules.r1.count, 4);
 
-        WatchConfig::save_selections(&path, None, NotifyConfig::default())?;
+        WatchConfig::save_selections(Language::Ja, &path, None, NotifyConfig::default())?;
         let (watch, _) = WatchConfig::read(Some(&path));
         assert_eq!(watch.log_dir, None);
         assert_eq!(watch.notify, NotifyConfig::default());
@@ -2566,7 +2571,9 @@ mod tests {
         let path = directory.0.join("config.toml");
         let old = "[invalid";
         fs::write(&path, old)?;
-        let error = WatchConfig::save_selections(&path, None, NotifyConfig::default()).unwrap_err();
+        let error =
+            WatchConfig::save_selections(Language::Ja, &path, None, NotifyConfig::default())
+                .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(fs::read_to_string(path)?, old);
         Ok(())

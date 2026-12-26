@@ -23,7 +23,9 @@ pub(super) const REPLAY_USAGE: &str =
     "openut replay CASE_OR_LOG... [--expect FILE] [--set NAME=VALUE]... [--format text|toml]";
 pub(super) const SUMMARIZE_USAGE: &str = "openut summarize LOG... [--out DIR]";
 
-pub(super) fn watch(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+pub(super) fn watch(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<(), openut::failure::Failure> {
     let mut log_dir = None;
     let mut config = None;
     let mut data_dir = None;
@@ -35,9 +37,9 @@ pub(super) fn watch(mut args: impl Iterator<Item = OsString>) -> Result<(), Stri
             Some("--help" | "-h")
                 if log_dir.is_none() && config.is_none() && data_dir.is_none() =>
             {
-                return help(args, WATCH_USAGE);
+                return help(args, WATCH_USAGE).map_err(openut::failure::Failure::Usage);
             }
-            _ => return Err(WATCH_USAGE.to_owned()),
+            _ => return Err(openut::failure::Failure::Usage(WATCH_USAGE.to_owned())),
         };
         set_once(
             destination,

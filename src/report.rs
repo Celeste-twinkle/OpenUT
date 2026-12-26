@@ -9,6 +9,8 @@ use openut_dongle::record::{Record, RecordReader};
 use toml::{Table, Value};
 
 use crate::config::{RunConfig, WatchConfig};
+use crate::language::Language;
+use crate::text;
 
 pub const LOG_BYTES: usize = 10 * 1024 * 1024;
 pub const RECORD_BYTES: usize = 100 * 1024 * 1024;
@@ -686,18 +688,14 @@ pub enum Omission {
 }
 
 impl Omission {
-    pub fn message(self) -> &'static str {
+    pub fn message(self, language: Language) -> &'static str {
         match self {
-            Self::EnvironmentPrivacy => {
-                "environment.txt は、個人の情報を除けなかったため、入れていません"
-            }
-            Self::LogsPrivacy => {
-                "アプリのログの一部は、個人の情報を除けなかったため、入れていません"
-            }
-            Self::RecordingPrivacy => "個人の情報を除けなかった dongle/ のファイルは入れていません",
-            Self::RecordingSize => "大きさの上限を超える dongle/ のファイルは入れていません",
-            Self::LogsSize => "大きさの上限を超えるアプリのログは、入れていません",
-            Self::UnreadableLog => "読めないアプリのログは、入れていません",
+            Self::EnvironmentPrivacy => text::report::environment_privacy(language),
+            Self::LogsPrivacy => text::report::logs_privacy(language),
+            Self::RecordingPrivacy => text::report::recording_privacy(language),
+            Self::RecordingSize => text::report::recording_size(language),
+            Self::LogsSize => text::report::logs_size(language),
+            Self::UnreadableLog => text::report::log_unreadable(language),
         }
     }
 }
@@ -731,15 +729,15 @@ pub enum AttemptOmission {
 }
 
 impl AttemptOmission {
-    fn label(self) -> &'static str {
+    fn label(self, language: Language) -> &'static str {
         match self {
-            Self::Name => "名前が既定の形式でない",
-            Self::Age => "開始時刻が過去24時間の範囲外",
-            Self::Unreadable => "読めない",
-            Self::Version => "記録のバージョンが3でない",
-            Self::Privacy => "個人情報の検査に失敗",
-            Self::Count => "件数の上限",
-            Self::Size => "大きさの上限",
+            Self::Name => text::report::omit_name(language),
+            Self::Age => text::report::omit_age(language),
+            Self::Unreadable => text::report::omit_unreadable(language),
+            Self::Version => text::report::omit_version(language),
+            Self::Privacy => text::report::omit_privacy(language),
+            Self::Count => text::report::omit_count(language),
+            Self::Size => text::report::omit_size(language),
         }
     }
 }
@@ -868,63 +866,93 @@ pub struct RecordingSummary {
 }
 
 impl PreparedBundle {
-    pub fn readme(&self) -> String {
-        let mut text = format!(
-            "OpenUTの問題の報告\n作成日時（UTC）: {}\n\n中身:\nREADME.txt\n",
-            utc_stamp(self.created_ms, true)
-        );
+    pub fn readme(&self, language: Language) -> String {
+        // Reports are read by their recipient: every non-Japanese UI uses English.
+        let language = if language == Language::Ja {
+            Language::Ja
+        } else {
+            Language::En
+        };
+        let mut text = text::report::header(language, utc_stamp(self.created_ms, true));
+        text.push('\n');
         for entry in &self.entries {
             text.push_str(&entry.name);
             text.push('\n');
         }
         for omission in &self.omissions {
-            text.push_str(omission.message());
+            text.push_str(omission.message(language));
             text.push('\n');
         }
         if self.omitted_log_lines > 0 {
-            text.push_str(&format!(
-                "アプリのログの先頭から{}行を除きました。\n",
-                self.omitted_log_lines
-            ));
+            text.push_str(&if self.omitted_log_lines == 1 {
+                text::report::omitted_log_lines_one(language, self.omitted_log_lines)
+            } else {
+                text::report::omitted_log_lines_many(language, self.omitted_log_lines)
+            });
+            text.push('\n');
         }
         for recording in &self.recordings {
-            let stamp =
-                |at: Option<i64>| at.map_or_else(|| "不明".to_owned(), |at| utc_stamp(at, true));
-            text.push_str(&format!(
-                "{} の範囲（UTC）: {} ～ {}\n{} の先頭から{}行を除きました。\n{} の締めの行: {}\n",
-                recording.name,
+            let stamp = |at: Option<i64>| {
+                at.map_or_else(
+                    || text::report::unknown(language).to_owned(),
+                    |at| utc_stamp(at, true),
+                )
+            };
+            text.push_str(&text::report::recording_range(
+                language,
+                &recording.name,
                 stamp(recording.first_wall_ms),
                 stamp(recording.last_wall_ms),
-                recording.name,
-                recording.omitted_lines,
-                recording.name,
-                if recording.has_footer {
-                    "あり"
-                } else {
-                    "なし"
-                },
             ));
+            text.push('\n');
+            text.push_str(&if recording.omitted_lines == 1 {
+                text::report::recording_omitted_one(
+                    language,
+                    &recording.name,
+                    recording.omitted_lines,
+                )
+            } else {
+                text::report::recording_omitted_many(
+                    language,
+                    &recording.name,
+                    recording.omitted_lines,
+                )
+            });
+            text.push('\n');
+            text.push_str(&if recording.has_footer {
+                text::report::recording_footer_present(language, &recording.name)
+            } else {
+                text::report::recording_footer_absent(language, &recording.name)
+            });
+            text.push('\n');
         }
         for attempt in &self.attempts {
-            text.push_str(&format!(
-                "{} の開始日時（UTC）: {}\n{} の終了状態: {}\n{} の完了後の記録: {}\n",
-                attempt.name,
+            text.push_str(&text::report::attempt_started(
+                language,
+                &attempt.name,
                 utc_stamp(attempt.started_ms, true),
-                attempt.name,
-                attempt_end_label(attempt.end),
-                attempt.name,
-                if attempt.has_after {
-                    "あり"
-                } else {
-                    "なし"
-                },
             ));
+            text.push('\n');
+            text.push_str(&text::report::attempt_end(
+                language,
+                &attempt.name,
+                attempt_end_label(language, attempt.end),
+            ));
+            text.push('\n');
+            text.push_str(&if attempt.has_after {
+                text::report::attempt_after_present(language, &attempt.name)
+            } else {
+                text::report::attempt_after_absent(language, &attempt.name)
+            });
+            text.push('\n');
         }
         for (reason, count) in &self.attempt_omissions {
-            text.push_str(&format!(
-                "calibration-attempts/ のファイルを{count}件除きました（{}）\n",
-                reason.label(),
-            ));
+            text.push_str(&if *count == 1 {
+                text::report::attempt_omitted_one(language, count, reason.label(language))
+            } else {
+                text::report::attempt_omitted_many(language, count, reason.label(language))
+            });
+            text.push('\n');
         }
         text
     }
@@ -1004,24 +1032,24 @@ impl PreparedBundle {
     }
 }
 
-fn attempt_end_label(end: crate::calib_attempt::AttemptEnd) -> &'static str {
+fn attempt_end_label(language: Language, end: crate::calib_attempt::AttemptEnd) -> &'static str {
     use crate::calib_attempt::AttemptEnd;
     use crate::calib_flow::CalibrationFailure;
     match end {
-        AttemptEnd::Completed => "完了",
-        AttemptEnd::Cancelled => "取り消し",
-        AttemptEnd::Incomplete => "記録の範囲では判定未完了",
+        AttemptEnd::Completed => text::common::done(language),
+        AttemptEnd::Cancelled => text::report::end_cancelled(language),
+        AttemptEnd::Incomplete => text::report::end_incomplete(language),
         AttemptEnd::Failed(reason) => match reason {
-            CalibrationFailure::NoMotion => "失敗: 八の字の見本が不足",
-            CalibrationFailure::Small => "失敗: 八の字の広がりが不足",
-            CalibrationFailure::Uncorrelated => "失敗: トラッカーとコントローラーの動きが合わない",
-            CalibrationFailure::GripSlipped => "失敗: 残差または向きのばらつきが上限を超過",
-            CalibrationFailure::AxisMismatch => "失敗: 軸の判定に失敗",
-            CalibrationFailure::AxisConflict => "失敗: 既知の組との不整合",
-            CalibrationFailure::ScaleOutOfRange => "失敗: 倍率が範囲外",
-            CalibrationFailure::SpaceUnavailable => "失敗: SteamVRの空間を取得できない",
-            CalibrationFailure::SpaceChanged => "失敗: SteamVRの空間が変化",
-            CalibrationFailure::SaveFailed => "失敗: キャリブレーション結果の保存に失敗",
+            CalibrationFailure::NoMotion => text::report::end_no_motion(language),
+            CalibrationFailure::Small => text::report::end_small(language),
+            CalibrationFailure::Uncorrelated => text::report::end_uncorrelated(language),
+            CalibrationFailure::GripSlipped => text::report::end_grip_slipped(language),
+            CalibrationFailure::AxisMismatch => text::report::end_axis_mismatch(language),
+            CalibrationFailure::AxisConflict => text::report::end_axis_conflict(language),
+            CalibrationFailure::ScaleOutOfRange => text::report::end_scale_out_of_range(language),
+            CalibrationFailure::SpaceUnavailable => text::report::end_space_unavailable(language),
+            CalibrationFailure::SpaceChanged => text::report::end_space_changed(language),
+            CalibrationFailure::SaveFailed => text::report::end_save_failed(language),
         },
     }
 }

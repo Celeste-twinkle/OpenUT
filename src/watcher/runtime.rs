@@ -1,5 +1,6 @@
 //! Filesystem, console, and wall-time adapters for the watcher.
 
+use crate::failure::Failure as AppFailure;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Write};
@@ -44,7 +45,7 @@ pub fn watch(
     log_dir: Option<PathBuf>,
     config_path: Option<PathBuf>,
     data_dir: Option<PathBuf>,
-) -> Result<(), String> {
+) -> Result<(), AppFailure> {
     let paths = AppPaths::resolve(config_path.as_deref(), data_dir.as_deref());
     let (config, warning) = WatchConfig::read(paths.config.as_deref());
     run_watch(log_dir, paths, config, warning, None)
@@ -56,7 +57,7 @@ fn run_watch(
     mut config: WatchConfig,
     warning: Option<ConfigWarning>,
     desktop: Option<&DesktopState>,
-) -> Result<(), String> {
+) -> Result<(), AppFailure> {
     let root = discover::log_dir(log_dir.as_deref(), config.log_dir.as_deref());
     let toast_icons = (cfg!(windows) && (config.notify.desktop || desktop.is_some()))
         .then(|| paths.toast_icon_dir())
@@ -367,8 +368,8 @@ fn drive(
     poll: Duration,
     mut clock: impl FnMut() -> LogTime,
     mut sleep: impl FnMut(Duration),
-    mut cycle: impl FnMut(LogTime, bool) -> Result<Option<NextWake>, String>,
-) -> Result<(), String> {
+    mut cycle: impl FnMut(LogTime, bool) -> Result<Option<NextWake>, AppFailure>,
+) -> Result<(), AppFailure> {
     let mut until_log_poll = Duration::ZERO;
     while let Some(next) = cycle(clock(), until_log_poll.is_zero())? {
         if until_log_poll.is_zero() && !next.more_logs {
@@ -390,9 +391,8 @@ fn check_output_paths(
     toast_icons: Option<&Path>,
     input: &Path,
     writes_config: bool,
-) -> Result<(), String> {
-    let input_absolute = std::path::absolute(input)
-        .map_err(|_| "VIVE Hubのログのフォルダーを確認できませんでした".to_owned())?;
+) -> Result<(), AppFailure> {
+    let input_absolute = std::path::absolute(input).map_err(|_| AppFailure::WatchInputPath)?;
     let input_resolved = fs::canonicalize(&input_absolute).ok();
     for output in [
         paths.summary_dir.as_deref(),
@@ -403,8 +403,7 @@ fn check_output_paths(
     .into_iter()
     .flatten()
     {
-        let output = std::path::absolute(output)
-            .map_err(|_| "OpenUTの保存先を確認できませんでした".to_owned())?;
+        let output = std::path::absolute(output).map_err(|_| AppFailure::WatchOutputPath)?;
         let aliases_input = input_resolved.as_ref().is_some_and(|root| {
             output
                 .ancestors()
@@ -412,10 +411,7 @@ fn check_output_paths(
                 .is_some_and(|parent| parent.starts_with(root))
         });
         if output.starts_with(&input_absolute) || aliases_input {
-            return Err(
-                "このフォルダーにはOpenUTのデータのフォルダーが入っています。\n選び直してください"
-                    .to_owned(),
-            );
+            return Err(AppFailure::WatchOwnData);
         }
     }
     Ok(())
@@ -547,7 +543,7 @@ fn status_text(display: &DisplayModel) -> Option<&'static str> {
     }
 }
 
-fn console_stop() -> Result<Arc<AtomicBool>, String> {
+fn console_stop() -> Result<Arc<AtomicBool>, AppFailure> {
     if io::stdin().is_terminal() {
         println!("Enter キーでログ監視を終了します。");
     }
@@ -562,7 +558,7 @@ fn console_stop() -> Result<Arc<AtomicBool>, String> {
                 done.store(true, Ordering::Relaxed);
             }
         })
-        .map_err(|_| "ログ監視の終了操作を準備できませんでした。".to_owned())?;
+        .map_err(|_| AppFailure::WatchQuit)?;
     Ok(stop)
 }
 

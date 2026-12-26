@@ -1,3 +1,4 @@
+use openut::failure::Failure as AppFailure;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -48,7 +49,7 @@ fn run_inner(
     launch: DesktopLaunch,
     state: &mut openut::early_error::DesktopState,
     instance: &openut::single_instance::DesktopGuard,
-) -> Result<i32, String> {
+) -> Result<i32, AppFailure> {
     let session = Rc::new(WatchSession::spawn()?);
     let window_session = Rc::clone(&session);
     let display = Rc::new(RefCell::new(Display::new()));
@@ -123,7 +124,7 @@ fn run_inner(
                 );
                 settings_open = !response.closed;
                 if let Some(action) = response.action {
-                    release.action(action, &mut settings);
+                    release.action(language, action, &mut settings);
                     ui.ctx().request_repaint();
                 }
                 use view::settings::SettingRow;
@@ -146,7 +147,10 @@ fn run_inner(
                         | SettingRow::UpdateBeta => continue,
                     }
                     if requested != window_session.notify() {
-                        settings.save_result(row, window_session.set_notify(requested).is_ok());
+                        settings.save_result(
+                            row,
+                            window_session.set_notify(language, requested).is_ok(),
+                        );
                         ui.ctx().request_repaint();
                     }
                 }
@@ -167,8 +171,15 @@ fn run_inner(
                 render::draw(
                     ui,
                     &view,
-                    current.error.as_deref(),
-                    operation_error.as_deref(),
+                    current
+                        .error
+                        .as_ref()
+                        .map(|failure| failure.message(language))
+                        .as_deref(),
+                    operation_error
+                        .as_ref()
+                        .map(|failure: &AppFailure| failure.message(language))
+                        .as_deref(),
                     None,
                     false,
                     None,
@@ -177,10 +188,10 @@ fn run_inner(
             match clicked {
                 Some(render::Action::Folder) => {
                     if let Some(folder) = rfd::FileDialog::new()
-                        .set_title("VIVE Hubのログのフォルダーを選ぶ")
+                        .set_title(openut::text::message_box::folder_picker(language))
                         .pick_folder()
                     {
-                        operation_error = window_session.set_log_dir(folder).err();
+                        operation_error = window_session.set_log_dir(language, folder).err();
                         ui.ctx().request_repaint();
                     }
                 }
@@ -221,7 +232,7 @@ fn run_inner(
 
 struct Display {
     model: DisplayModel,
-    error: Option<String>,
+    error: Option<AppFailure>,
 }
 
 impl Display {
@@ -235,7 +246,7 @@ impl Display {
     fn refresh(
         &mut self,
         model: Option<DisplayModel>,
-        error: Option<String>,
+        error: Option<AppFailure>,
     ) -> Option<shell::Refresh> {
         let mut changed = false;
         if let Some(model) = model
@@ -266,7 +277,7 @@ mod tests {
         assert!(state.refresh(None, None).is_none());
         assert!(state.refresh(Some(missing.clone()), None).is_some());
         assert!(state.refresh(Some(missing), None).is_none());
-        let error = Some("テストのエラー".to_owned());
+        let error = Some(openut::failure::Failure::Raw("テストのエラー".to_owned()));
         assert!(state.refresh(None, error.clone()).is_some());
         assert!(state.refresh(None, error).is_none());
     }

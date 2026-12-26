@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use openut::language::Language;
 use std::process::ExitCode;
 
 #[cfg(windows)]
@@ -18,7 +19,9 @@ fn main() -> ExitCode {
                 ui::attach_parent_console();
                 eprintln!("{}", cli::DESKTOP_USAGE);
                 return failure_exit(
-                    cli::argument_error(cli::DESKTOP_USAGE.to_owned()),
+                    cli::argument_error(openut::failure::Failure::Usage(
+                        cli::DESKTOP_USAGE.to_owned(),
+                    )),
                     Default::default(),
                     false,
                 );
@@ -37,7 +40,7 @@ fn main() -> ExitCode {
             Ok(None) => {}
             Err(error) => {
                 ui::attach_parent_console();
-                eprintln!("{error}");
+                eprintln!("{}", error.message(Language::Ja));
                 return failure_exit(cli::argument_error(error), Default::default(), false);
             }
         }
@@ -49,7 +52,7 @@ fn main() -> ExitCode {
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => std::process::exit(code),
         Err(error) => {
-            eprintln!("{}", error.line);
+            eprintln!("{}", error.line.message(Language::Ja));
             #[cfg(windows)]
             {
                 failure_exit(error, Default::default(), false)
@@ -107,7 +110,7 @@ fn desktop_primary(
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => std::process::exit(code),
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("{}", error.message(Language::Ja));
             failure_exit(
                 cli::CommandError {
                     scene: openut::early_error::Scene::Desktop,
@@ -127,6 +130,7 @@ fn failure_exit(
     autostart: bool,
 ) -> ExitCode {
     openut::early_error::finish_with(
+        openut::language::current(),
         openut::early_error::Context {
             scene: error.scene,
             autostart,

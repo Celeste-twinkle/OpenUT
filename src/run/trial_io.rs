@@ -1,5 +1,6 @@
 //! One desktop session and one runtime thread for every explicit trial scope.
 
+use crate::failure::Failure as AppFailure;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::sync::mpsc::SyncSender;
@@ -63,12 +64,12 @@ pub struct TrialUiSession {
     quit: Arc<AtomicBool>,
     known_values: Arc<Mutex<crate::report::KnownValues>>,
     steamvr: Arc<Mutex<SteamVrConnection>>,
-    worker: JoinHandle<Result<(), String>>,
+    worker: JoinHandle<Result<(), AppFailure>>,
 }
 
 impl TrialUiSession {
     #[cfg(windows)]
-    pub fn spawn(options: RunOptions, cues: SyncSender<SetupCue>) -> Result<Self, String> {
+    pub fn spawn(options: RunOptions, cues: SyncSender<SetupCue>) -> Result<Self, AppFailure> {
         let frequency = FrequencySettings::open(options.config_path.as_deref());
         let estimate = EstimateControl::open(options.config_path.as_deref());
         let runtime_estimate = estimate.clone();
@@ -109,7 +110,7 @@ impl TrialUiSession {
                 runtime_estimate.close();
                 result
             })
-            .map_err(|_| "OpenUTの処理を開始できませんでした。".to_owned())?;
+            .map_err(|_| AppFailure::RuntimeStart)?;
         Ok(Self {
             pairing,
             setup,
@@ -207,24 +208,21 @@ impl TrialUiSession {
     }
 
     /// Only a fully closed runtime and sender may hand ownership to another process.
-    pub fn finish_restart(self) -> Result<Option<crate::paths::RestartHandoffWrite>, String> {
+    pub fn finish_restart(self) -> Result<Option<crate::paths::RestartHandoffWrite>, AppFailure> {
         self.request_restart();
-        let selected = self
-            .exit
-            .restart_at()
-            .ok_or_else(|| "再起動の時刻を取得できませんでした。".to_owned())?;
+        let selected = self.exit.restart_at().ok_or(AppFailure::RestartTime)?;
         self.quit.store(true, Ordering::Relaxed);
         self.pairing.quit(true);
         loop {
             if selected.elapsed().as_millis() > u128::from(openut_runtime::exit::RESTART_CLOSE_MS) {
                 self.stop.store(true, Ordering::Relaxed);
-                return Err("ドングルとの接続を閉じられませんでした".to_owned());
+                return Err(AppFailure::DongleClose);
             }
             if self.worker.is_finished() && self.exit.sender_closed() {
                 let _run_result = self
                     .worker
                     .join()
-                    .map_err(|_| "OpenUTの処理が中断されました。".to_owned())?;
+                    .map_err(|_| AppFailure::RuntimeInterrupted)?;
                 #[cfg(windows)]
                 super::restart_notice(&format!(
                     "OpenUT の終了処理を終えました（選んでから {} ms）。",
@@ -239,11 +237,11 @@ impl TrialUiSession {
     }
 
     /// A version change may publish its handoff only after this close boundary.
-    pub fn finish_update(self) -> Result<Option<crate::paths::RestartHandoffWrite>, String> {
+    pub fn finish_update(self) -> Result<Option<crate::paths::RestartHandoffWrite>, AppFailure> {
         self.finish_restart()
     }
 
-    pub fn finish(self, user_quit: bool) -> Result<(), String> {
+    pub fn finish(self, user_quit: bool) -> Result<(), AppFailure> {
         self.estimate.close();
         // An explicit quit lets the runtime finish pairing admission's close first.
         self.quit.store(true, Ordering::Relaxed);
@@ -253,7 +251,7 @@ impl TrialUiSession {
         }
         self.worker
             .join()
-            .map_err(|_| "OpenUTの処理が中断されました。".to_owned())?
+            .map_err(|_| AppFailure::RuntimeInterrupted)?
     }
 }
 
@@ -267,7 +265,7 @@ mod tests {
     use std::time::Duration;
 
     fn closing_session(
-        worker: JoinHandle<Result<(), String>>,
+        worker: JoinHandle<Result<(), AppFailure>>,
     ) -> (TrialUiSession, exit_io::ExitUiRuntime) {
         let frequency = FrequencySettings::new(None, CameraRate::Hz60, Source::Default);
         let stop = Arc::new(AtomicBool::new(false));
@@ -413,7 +411,7 @@ mod tests {
             thread::yield_now();
         }
         assert!(
-            matches!(session.finish_restart(), Err(message) if message == "ドングルとの接続を閉じられませんでした")
+            matches!(session.finish_restart(), Err(message) if message.message(crate::language::Language::Ja) == "ドングルとの接続を閉じられませんでした")
         );
     }
 

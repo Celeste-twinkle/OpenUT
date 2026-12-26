@@ -385,7 +385,7 @@ fn observe(events: &Rc<RefCell<Vec<&'static str>>>, event: UpdateEvent) {
     events.borrow_mut().push(match event {
         UpdateEvent::StartingNew => "log new",
         UpdateEvent::StartFailed(failure) => {
-            let message = start_failure_message(failure);
+            let message = start_failure_message(Language::Ja, failure);
             assert!(message.starts_with("インストーラーを起動できませんでした\n"));
             assert!(message.ends_with("いまのバージョンで再起動します"));
             assert!(!message.contains("synthetic-private-path"));
@@ -599,7 +599,7 @@ fn installer_failure_message_keeps_reason_lines_without_close_timeout_details() 
         ),
         (Failure::CloseTimedOut, None),
     ] {
-        let message = start_failure_message(failure);
+        let message = start_failure_message(Language::Ja, failure);
         let mut expected = vec!["インストーラーを起動できませんでした"];
         expected.extend(reason);
         expected.push("いまのバージョンで再起動します");
@@ -612,6 +612,7 @@ fn installer_failure_message_keeps_reason_lines_without_close_timeout_details() 
 fn updated_early_error_uses_the_compiled_version_without_echoing_the_marker() {
     let mut messages = Vec::new();
     assert!(notify_early_error_with(
+        Language::Ja,
         Some(OsStr::new("9.9.9")),
         "設定を読み取れませんでした",
         |text| messages.push(text.to_owned())
@@ -630,6 +631,7 @@ fn updated_early_error_uses_the_compiled_version_without_echoing_the_marker() {
     );
     assert!(!messages[0].contains("9.9.9"));
     assert!(!notify_early_error_with(
+        Language::Ja,
         Some(OsStr::new("not a version")),
         "notice",
         |_| panic!("invalid marker must be ignored")

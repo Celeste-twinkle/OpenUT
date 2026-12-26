@@ -1,5 +1,6 @@
 //! Read-only tracker pipeline and its Windows runtime.
 
+use crate::failure::Failure as AppFailure;
 use std::path::PathBuf;
 
 pub mod battery_notice;
@@ -156,9 +157,8 @@ fn recording_epoch(now: openut_dongle::run::Stamp) -> openut_dongle::run::Stamp 
 
 /// Console supervisors retain their callback; desktop supervisors need no console API.
 #[cfg(windows)]
-pub fn hold_console_for_restart(desktop: bool) -> Result<impl Drop, String> {
-    stop_windows::ConsoleStop::for_desktop(desktop)
-        .map_err(|_| "Ctrl+C で終了する準備ができませんでした。".to_owned())
+pub fn hold_console_for_restart(desktop: bool) -> Result<impl Drop, AppFailure> {
+    stop_windows::ConsoleStop::for_desktop(desktop).map_err(|_| AppFailure::ConsoleRestart)
 }
 
 /// Release the application's log handle again before handing ownership to a child.
@@ -198,14 +198,14 @@ fn effective_settings_line(
     )
 }
 
-pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
+pub fn run(config_path: Option<PathBuf>) -> Result<(), AppFailure> {
     run_with_options(RunOptions {
         config_path,
         ..RunOptions::default()
     })
 }
 
-pub fn run_with_options(options: RunOptions) -> Result<(), String> {
+pub fn run_with_options(options: RunOptions) -> Result<(), AppFailure> {
     #[cfg(windows)]
     {
         windows::start(options)
@@ -213,7 +213,7 @@ pub fn run_with_options(options: RunOptions) -> Result<(), String> {
     #[cfg(not(windows))]
     {
         let _ = options;
-        Err("openut run は Windows で利用できます。".to_owned())
+        Err(AppFailure::WindowsRun)
     }
 }
 
@@ -301,6 +301,8 @@ mod windows {
 
     use openut_runtime::pairing::PairingAction;
 
+    use crate::failure::Failure as AppFailure;
+    use crate::language::Language;
     use openut_runtime::StandbyRestartEnd;
     use openut_runtime::setup::Failure;
 
@@ -364,18 +366,18 @@ mod windows {
         prior_path: Option<PathBuf>,
     }
 
-    pub fn start(options: super::RunOptions) -> Result<(), String> {
+    pub fn start(options: super::RunOptions) -> Result<(), AppFailure> {
         start_internal(options, RuntimeUi::default())
     }
 
     pub(super) fn start_integrated(
         options: super::RunOptions,
         ui: RuntimeUi,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppFailure> {
         start_internal(options, ui)
     }
 
-    fn start_internal(options: super::RunOptions, ui: RuntimeUi) -> Result<(), String> {
+    fn start_internal(options: super::RunOptions, ui: RuntimeUi) -> Result<(), AppFailure> {
         let options = super::prepare_options(options);
         let features = super::enabled_features(&options);
         let paths = AppPaths::resolve(options.config_path.as_deref(), None);
@@ -439,7 +441,10 @@ mod windows {
         );
         match &result {
             Ok(()) => log.write(format_args!("OpenUT を終了しました。")),
-            Err(reason) => log.write(format_args!("OpenUT を停止しました。{reason}")),
+            Err(reason) => log.write(format_args!(
+                "OpenUT を停止しました。{}",
+                reason.message(Language::Ja)
+            )),
         }
         result
     }
@@ -451,7 +456,7 @@ mod windows {
         handoff_file: RestartHandoffFile,
         log: &mut AppLog,
         ui: RuntimeUi,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppFailure> {
         let RuntimeUi {
             mut pairing,
             setup: setup_ui,
@@ -475,17 +480,16 @@ mod windows {
             toast: None,
         };
         let mut firmware_notices = crate::verified::FirmwareNotices::new(
-            crate::verified::Verified::embedded()
-                .map_err(|_| "確かめたファームウェアの一覧を読み取れませんでした。".to_owned())?,
+            crate::verified::Verified::embedded().map_err(|_| AppFailure::FirmwareList)?,
         );
         let mut private_report_values = crate::report::KnownValues::default();
         let mut private_report_decoder = openut_dongle::decode::Decoder::default();
         let (names, name_load_notice) = names_file.load();
         if let Some(notice) = name_load_notice {
             if notice == TrackerNamesLoadNotice::Busy {
-                return Err(notice.message().to_owned());
+                return Err(notice.into());
             }
-            report_notice(notice.message(), &mut io::stdout().lock(), log)?;
+            report_notice(notice.message(Language::Ja), &mut io::stdout().lock(), log)?;
         }
         // Consume restart data before any probe can open the dongle.
         let (handoff, handoff_notices) = handoff_file.take(
@@ -498,8 +502,7 @@ mod windows {
             report_notice(notice, &mut io::stdout().lock(), log)?;
         }
         let guard = ServerGuard::default();
-        let mut processes =
-            ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
+        let mut processes = ProcessList::new().map_err(|_| AppFailure::HubProcess)?;
         let initially_running = processes.server_running(&guard);
 
         let startup_hub_running = initially_running;
@@ -521,7 +524,12 @@ mod windows {
                                 .and_then(|devices| {
                                     devices.open_dongle().map(|source| (devices, source))
                                 })
-                                .inspect_err(|error| log.write(format_args!("{error}")))
+                                .inspect_err(|error| {
+                                    log.write(format_args!(
+                                        "{}",
+                                        AppFailure::from(*error).message(Language::Ja)
+                                    ))
+                                })
                                 .ok()
                         },
                     )
@@ -549,7 +557,7 @@ mod windows {
             setup.attach_ui(ui);
         }
         let mut bridge = BridgeOut::bind(config.port)
-            .map_err(|error| format!("SteamVR への送信を準備できません（{}）。", error.kind()))?;
+            .map_err(|error| AppFailure::BridgePrepare { kind: error.kind() })?;
 
         let stop = setup_ui
             .as_ref()
@@ -576,15 +584,12 @@ mod windows {
         let (devices, source) = match setup_source {
             Some((devices, source)) => (devices, Ok(source)),
             None => {
-                let devices = DeviceList::new().map_err(|error| error.to_string())?;
+                let devices = DeviceList::new().map_err(AppFailure::from)?;
                 let source = devices.open_dongle();
                 (devices, source)
             }
         };
-        let source = match source {
-            Ok(source) => source,
-            Err(error) => return Err(error.to_string()),
-        };
+        let source = source?;
         let camera_rate = frequency.snapshot().rate;
         log.write(format_args!(
             "{}",
@@ -818,7 +823,7 @@ mod windows {
                 let mut exit_selected_at = None;
                 let interrupted =
                     || stop.load(Ordering::Relaxed) || (!desktop && console_stop.requested());
-                let run: Result<(), String> = (|| loop {
+                let run: Result<(), AppFailure> = (|| loop {
                     if interrupted() {
                         break Ok(());
                     }
@@ -1071,10 +1076,7 @@ mod windows {
                             }
                             Tick::Stop => break Ok(()),
                             Tick::CloseUnconfirmed => {
-                                break Err(
-                                    "ペアリングの受け付けを終了できたか確認できませんでした。"
-                                        .to_owned(),
-                                );
+                                break Err(AppFailure::PairingClose);
                             }
                         }
                     }
@@ -1873,7 +1875,7 @@ mod windows {
         {
             finish?;
             if let Err(error) = result {
-                log.write(format_args!("{error}"));
+                log.write(format_args!("{}", error.message(Language::Ja)));
             }
             stop.store(false, Ordering::Relaxed);
             return wait_for_desktop_quit(
@@ -1905,7 +1907,7 @@ mod windows {
         display: &mut TrackingDisplay,
         reason: BlockReason,
         console_quit: bool,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, AppFailure> {
         let (pairing, setup, power) = ui;
         let mut outputs = tracking.set_pairing_allowed(at_ms, Err(pairing_block(reason)));
         match pairing.tick(at_ms, &tracking.pairing_view(), console_quit) {
@@ -1921,7 +1923,7 @@ mod windows {
             }
             Tick::Stop => return Ok(false),
             Tick::CloseUnconfirmed => {
-                return Err("ペアリングの受け付けを終了できたか確認できませんでした。".to_owned());
+                return Err(AppFailure::PairingClose);
             }
         }
         if let Some(setup) = setup {
@@ -1952,7 +1954,7 @@ mod windows {
         exit: Option<&ExitUiRuntime>,
         console_stop: &ConsoleStop,
         mut probe: impl FnMut() -> Result<(DeviceList, HidReportSource), Failure>,
-    ) -> Result<Option<(DeviceList, HidReportSource)>, String> {
+    ) -> Result<Option<(DeviceList, HidReportSource)>, AppFailure> {
         let mut tracking = TrackerEvents::with_config(openut_runtime::Config::default());
         tracking.enable_pairing();
         let mut display = TrackingDisplay::new();
@@ -1990,7 +1992,7 @@ mod windows {
         console_stop: &ConsoleStop,
         clock: RuntimeClock,
         mut reason: impl FnMut() -> BlockReason,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppFailure> {
         let (pairing, setup, power) = ui;
         let mut display = TrackingDisplay::new();
         loop {
@@ -2136,16 +2138,16 @@ mod windows {
         devices: &DeviceList,
         current: openut_runtime::Current,
         runtime_clock: RuntimeClock,
-    ) -> Result<K4Transport, String> {
+    ) -> Result<K4Transport, AppFailure> {
         if physical {
             use crate::dongle_send::{SendGate, spawn_windows_worker};
             use openut_command::CameraRate;
-            let endpoint = devices.dongle_path().map_err(|error| error.to_string())?;
+            let endpoint = devices.dongle_path().map_err(AppFailure::from)?;
             let gate = Arc::new(SendGate::with_features(current, features));
             let worker = spawn_windows_worker(Arc::clone(&gate), endpoint.to_owned(), move || {
                 runtime_clock.mono_us()
             })
-            .map_err(|_| "ドングルに接続できませんでした。".to_owned())?;
+            .map_err(|_| AppFailure::DongleConnect)?;
             let rate = match camera_rate {
                 crate::hub_camera_rate::CameraRate::Hz50 => CameraRate::Hz50,
                 crate::hub_camera_rate::CameraRate::Hz60 => CameraRate::Hz60,
@@ -2225,7 +2227,7 @@ mod windows {
             safety: Arc<SendSafety>,
             clock: RuntimeClock,
             interval_ms: u64,
-        ) -> Result<Self, String> {
+        ) -> Result<Self, AppFailure> {
             let (cancel, stop) = mpsc::channel();
             let (ready, first_probe) = mpsc::sync_channel(1);
             thread::Builder::new()
@@ -2250,15 +2252,12 @@ mod windows {
                         |delay| matches!(stop.recv_timeout(delay), Err(RecvTimeoutError::Timeout)),
                     );
                 })
-                .map_err(|_| "VIVE Hub の確認を開始できませんでした。".to_owned())?;
+                .map_err(|_| AppFailure::HubWatchStart)?;
             // Keep the send loop idle until the monitor completes a clean initial check.
             match first_probe.recv() {
                 Ok(false) => Ok(Self(cancel)),
-                Ok(true) => Err(
-                    "VIVE Hubが起動しています。VIVE Hubを終了してから、OpenUTを起動してください。"
-                        .to_owned(),
-                ),
-                Err(_) => Err("VIVE Hub の動作を確認できませんでした。".to_owned()),
+                Ok(true) => Err(AppFailure::HubRunning),
+                Err(_) => Err(AppFailure::HubProcess),
             }
         }
     }
@@ -2285,13 +2284,9 @@ mod windows {
         console_stop.requested() || stop.load(Ordering::Relaxed)
     }
 
-    fn create_console_stop(desktop: bool) -> Result<ConsoleStop, String> {
-        ConsoleStop::for_desktop(desktop).map_err(|error| {
-            format!(
-                "Ctrl+C で終了する準備ができませんでした（{}）。",
-                error.kind()
-            )
-        })
+    fn create_console_stop(desktop: bool) -> Result<ConsoleStop, AppFailure> {
+        ConsoleStop::for_desktop(desktop)
+            .map_err(|error| AppFailure::ConsoleStop { kind: error.kind() })
     }
 
     fn record_item(
@@ -2300,7 +2295,7 @@ mod windows {
         dropped_reports: u64,
         _console: &mut impl Write,
         log: &mut AppLog,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppFailure> {
         if let Some(writer) = recording {
             writer.capture(item, dropped_reports);
             for notice in writer.notices() {
@@ -2316,7 +2311,7 @@ mod windows {
         reason: EndReason,
         _console: &mut impl Write,
         log: &mut AppLog,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppFailure> {
         if let Some(recording) = recording {
             for notice in recording.finish(at, reason) {
                 log.write(format_args!("{notice}"));
@@ -2325,8 +2320,8 @@ mod windows {
         Ok(())
     }
 
-    fn console_error(_: io::Error) -> String {
-        "状態をコンソールに書き込めませんでした。".to_owned()
+    fn console_error(_: io::Error) -> AppFailure {
+        AppFailure::ConsoleWrite
     }
 
     #[cfg(test)]
@@ -2354,13 +2349,12 @@ mod windows {
         message: &str,
         console: &mut impl Write,
         log: &mut AppLog,
-    ) -> Result<(), String> {
+    ) -> Result<(), AppFailure> {
         log.write(format_args!("{message}"));
-        writeln!(console, "{message}")
-            .map_err(|_| "状態をコンソールに書き込めませんでした。".to_owned())
+        writeln!(console, "{message}").map_err(|_| AppFailure::ConsoleWrite)
     }
 
-    fn install_console_stop(stop: &Arc<AtomicBool>) -> Result<(), String> {
+    fn install_console_stop(stop: &Arc<AtomicBool>) -> Result<(), AppFailure> {
         if io::stdin().is_terminal() {
             println!("終了するには Ctrl+C または Enter キーを押してください。");
             let stop = Arc::clone(stop);
@@ -2371,7 +2365,7 @@ mod windows {
                         stop.store(true, Ordering::Relaxed);
                     }
                 })
-                .map_err(|_| "コンソールから終了する準備ができませんでした。".to_owned())?;
+                .map_err(|_| AppFailure::ConsoleQuit)?;
         }
         Ok(())
     }

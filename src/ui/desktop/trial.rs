@@ -1,5 +1,6 @@
 //! One desktop and one runtime worker for every explicit trial scope.
 
+use openut::failure::Failure as AppFailure;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -42,7 +43,7 @@ fn run_inner(
     options: RunOptions,
     state: &mut openut::early_error::DesktopState,
     instance: &openut::single_instance::DesktopGuard,
-) -> Result<i32, String> {
+) -> Result<i32, AppFailure> {
     let options = openut::run::prepare_options(options);
     let desktop_launch = openut::autostart::DesktopLaunch::from_autostart(options.autostart);
     let launch = openut::restart::Launch::capture();
@@ -108,8 +109,7 @@ fn run_inner(
     );
     *state = result.state;
     let result = result.result;
-    let session =
-        Rc::try_unwrap(session).map_err(|_| "OpenUTの処理を終了できませんでした。".to_owned())?;
+    let session = Rc::try_unwrap(session).map_err(|_| AppFailure::RuntimeFinish)?;
     if let Some(ready) = ready_update.take() {
         state.end = shell::End::Update;
         // run_trial_until returns only after the bounded native close barrier.
@@ -202,8 +202,8 @@ fn finish_update(
                 if let Some(handoff) = handoff.borrow().as_ref() {
                     openut::run::restart_notice(&handoff.finish());
                 }
-                let message = update::start_failure_message(failure);
-                openut::run::restart_notice(&message);
+                openut::run::restart_notice(&update::start_failure_message(Language::Ja, failure));
+                let message = update::start_failure_message(openut::language::current(), failure);
                 rfd::MessageDialog::new()
                     .set_title("OpenUT")
                     .set_level(rfd::MessageLevel::Error)
@@ -221,7 +221,7 @@ fn restart_result(outcome: Result<i32, openut::restart::Failure>) -> i32 {
     match outcome {
         Ok(code) => code,
         Err(failure) => {
-            openut::run::restart_notice(&failure.message());
+            openut::run::restart_notice(&failure.message(Language::Ja));
             openut::restart::show_failure(failure);
             openut_runtime::exit::RESTART_FAILURE_EXIT
         }

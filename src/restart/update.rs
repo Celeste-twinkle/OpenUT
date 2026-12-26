@@ -1,5 +1,7 @@
 //! A version change starts the verified installer without waiting for it.
 
+use crate::language::Language;
+use crate::text::message_box;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -301,34 +303,40 @@ pub fn close_and_launch_with(
     }
 }
 
-pub fn start_failure_message(failure: Failure) -> String {
-    let mut lines = vec!["インストーラーを起動できませんでした".to_owned()];
+pub fn start_failure_message(language: Language, failure: Failure) -> String {
     match failure {
-        Failure::Spawn { kind, code } | Failure::Wait { kind, code } => match kind {
-            io::ErrorKind::NotFound => lines.push("インストーラーが見つかりません".into()),
-            io::ErrorKind::PermissionDenied => {
-                lines.push("インストーラーへのアクセスが拒否されました".into());
-            }
-            _ => {
-                if let Some(code) = code {
-                    lines.push(format!("エラーコード {code}"));
-                }
-            }
-        },
-        Failure::CloseTimedOut => {}
+        Failure::Spawn {
+            kind: io::ErrorKind::NotFound,
+            ..
+        }
+        | Failure::Wait {
+            kind: io::ErrorKind::NotFound,
+            ..
+        } => message_box::update_start_missing(language).to_owned(),
+        Failure::Spawn {
+            kind: io::ErrorKind::PermissionDenied,
+            ..
+        }
+        | Failure::Wait {
+            kind: io::ErrorKind::PermissionDenied,
+            ..
+        } => message_box::update_start_denied(language).to_owned(),
+        Failure::Spawn {
+            code: Some(code), ..
+        }
+        | Failure::Wait {
+            code: Some(code), ..
+        } => message_box::update_start_code(language, code),
+        _ => message_box::update_start_plain(language).to_owned(),
     }
-    lines.push("いまのバージョンで再起動します".into());
-    lines.join("\n")
 }
 
-pub fn early_error_message(console_line: &str) -> String {
-    format!(
-        "OpenUT {}を起動できませんでした\n{console_line}\n前のバージョンに戻すときは、GitHub Releasesのページから前のバージョンをインストールしてください",
-        crate::VERSION
-    )
+pub fn early_error_message(language: Language, console_line: &str) -> String {
+    message_box::update_early(language, crate::VERSION, console_line)
 }
 
 pub fn notify_early_error_with(
+    language: Language,
     marker: Option<&OsStr>,
     console_line: &str,
     mut show: impl FnMut(&str),
@@ -336,13 +344,14 @@ pub fn notify_early_error_with(
     if updated_from(marker).is_none() {
         return false;
     }
-    show(&early_error_message(console_line));
+    show(&early_error_message(language, console_line));
     true
 }
 
 #[cfg(windows)]
 pub fn show_early_error(console_line: &str) -> bool {
     notify_early_error_with(
+        crate::language::current(),
         STARTUP
             .get()
             .and_then(|startup| startup.previous_version.as_deref())

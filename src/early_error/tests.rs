@@ -2,6 +2,19 @@ use std::cell::RefCell;
 
 use super::*;
 
+fn message(context: Context, line: &str) -> Option<String> {
+    super::message(Language::Ja, context, &Failure::Raw(line.to_owned()))
+}
+
+fn finish_with<T>(
+    context: Context,
+    line: impl Into<Failure>,
+    show: impl FnMut(&str),
+    exit: impl FnOnce() -> T,
+) -> T {
+    super::finish_with(Language::Ja, context, &line.into(), show, exit)
+}
+
 const FAILURE: &str = "設定を読み込めませんでした。";
 const USAGE: &str =
     "openut [--autostart] [--record] [--config FILE] | openut --log-watch\nopenut --help";
@@ -19,7 +32,7 @@ fn context() -> Context {
 
 #[test]
 fn desktop_errors_cover_both_sides_of_the_first_frame_and_keep_busy_text() {
-    let busy = crate::paths::TrackerNamesLoadNotice::Busy.message();
+    let busy = crate::paths::TrackerNamesLoadNotice::Busy.message(Language::Ja);
     assert_eq!(busy, "OpenUTはすでに起動しています");
     for opened in [false, true] {
         let mut input = context();
@@ -68,12 +81,15 @@ fn relaunch_failures_override_background_and_subcommand_rules_only_before_openin
             input.restarted = true;
             assert_eq!(
                 message(input, FAILURE),
-                Some(crate::restart::early_error_message(FAILURE))
+                Some(crate::restart::early_error_message(Language::Ja, FAILURE))
             );
             input.updated = true;
             assert_eq!(
                 message(input, FAILURE),
-                Some(crate::restart::update::early_error_message(FAILURE))
+                Some(crate::restart::update::early_error_message(
+                    Language::Ja,
+                    FAILURE
+                ))
             );
         }
     }
@@ -146,7 +162,11 @@ fn user_quit_cleanup_error_is_logged_as_fixed_text_without_a_dialog() {
     })
     .unwrap_err();
     assert_eq!(*logged.borrow(), ["ウィンドウの処理が途中で終了しました。"]);
-    assert!(!error.contains("synthetic-private-native-detail"));
+    assert!(
+        !error
+            .message(Language::Ja)
+            .contains("synthetic-private-native-detail")
+    );
     let mut input = context();
     input.desktop = DesktopState {
         window_opened: true,
@@ -214,8 +234,11 @@ fn saved_startup_and_window_events_replay_notification_decisions_in_order() {
             "error" => {
                 let expected = match fields[2] {
                     "generic" => Some(format!("エラーのため、OpenUTを終了します\n{FAILURE}")),
-                    "updated" => Some(crate::restart::update::early_error_message(FAILURE)),
-                    "restarted" => Some(crate::restart::early_error_message(FAILURE)),
+                    "updated" => Some(crate::restart::update::early_error_message(
+                        Language::Ja,
+                        FAILURE,
+                    )),
+                    "restarted" => Some(crate::restart::early_error_message(Language::Ja, FAILURE)),
                     "none" => None,
                     value => panic!("unknown expected notification: {value}"),
                 };

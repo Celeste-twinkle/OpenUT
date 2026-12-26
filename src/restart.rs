@@ -7,6 +7,9 @@ pub mod update;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
+
+use crate::language::Language;
+use crate::text::message_box;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -126,30 +129,36 @@ impl Failure {
     }
 
     /// The approved message contains neither paths nor the OS error's free text.
-    pub fn message(self) -> String {
-        let mut lines = vec!["OpenUTを再起動できませんでした".to_owned()];
+    pub fn message(self, language: Language) -> String {
         match self {
-            Self::CloseTimedOut => {}
-            Self::Spawn { kind, code } | Self::Wait { kind, code } => match kind {
-                io::ErrorKind::NotFound => {
-                    lines.push("OpenUTの実行ファイルが見つかりません".into());
-                }
-                io::ErrorKind::PermissionDenied => {
-                    lines.push("OpenUTの実行ファイルへのアクセスが拒否されました".into());
-                }
-                _ => {
-                    if let Some(code) = code {
-                        lines.push(format!("エラーコード {code}"));
-                    }
-                }
-            },
+            Self::Spawn {
+                kind: io::ErrorKind::NotFound,
+                ..
+            }
+            | Self::Wait {
+                kind: io::ErrorKind::NotFound,
+                ..
+            } => message_box::restart_missing(language).to_owned(),
+            Self::Spawn {
+                kind: io::ErrorKind::PermissionDenied,
+                ..
+            }
+            | Self::Wait {
+                kind: io::ErrorKind::PermissionDenied,
+                ..
+            } => message_box::restart_denied(language).to_owned(),
+            Self::Spawn {
+                code: Some(code), ..
+            }
+            | Self::Wait {
+                code: Some(code), ..
+            } => message_box::restart_code(language, code),
+            _ => message_box::restart_plain(language).to_owned(),
         }
-        lines.push("OpenUTをもう一度起動してください".into());
-        lines.join("\n")
     }
 
-    pub fn notify_with(self, mut show: impl FnMut(&str)) {
-        show(&self.message());
+    pub fn notify_with(self, language: Language, mut show: impl FnMut(&str)) {
+        show(&self.message(language));
     }
 }
 
@@ -281,13 +290,18 @@ pub fn after_close_with(
     })
 }
 
-pub fn early_error_message(console_line: &str) -> String {
-    format!("OpenUTを再起動できませんでした\n{console_line}")
+pub fn early_error_message(language: Language, console_line: &str) -> String {
+    message_box::restart_early(language, console_line)
 }
 
-pub fn notify_early_error_with(restarted: bool, console_line: &str, mut show: impl FnMut(&str)) {
+pub fn notify_early_error_with(
+    language: Language,
+    restarted: bool,
+    console_line: &str,
+    mut show: impl FnMut(&str),
+) {
     if restarted {
-        show(&early_error_message(console_line));
+        show(&early_error_message(language, console_line));
     }
 }
 
@@ -303,12 +317,17 @@ pub(crate) fn show_dialog(message: &str) {
 
 #[cfg(windows)]
 pub fn show_failure(failure: Failure) {
-    failure.notify_with(show_dialog);
+    failure.notify_with(crate::language::current(), show_dialog);
 }
 
 #[cfg(windows)]
 pub fn show_early_error(restarted: bool, console_line: &str) {
-    notify_early_error_with(restarted, console_line, show_dialog);
+    notify_early_error_with(
+        crate::language::current(),
+        restarted,
+        console_line,
+        show_dialog,
+    );
 }
 
 #[cfg(test)]

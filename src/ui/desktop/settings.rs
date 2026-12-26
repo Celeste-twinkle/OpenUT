@@ -178,9 +178,11 @@ impl SettingsWindow {
                 crate::ui::release::HubChoice::NeverAsk => {
                     self.release.never_ask(&mut self.state.release)
                 }
-                crate::ui::release::HubChoice::Disable => self
-                    .release
-                    .action(crate::ui::release::Action::DisableHub, &mut self.state),
+                crate::ui::release::HubChoice::Disable => self.release.action(
+                    language,
+                    crate::ui::release::Action::DisableHub,
+                    &mut self.state,
+                ),
             }
         }
         true
@@ -235,7 +237,7 @@ impl SettingsWindow {
             ),
         ] {
             if previous != selected {
-                let result = persist_notify(self.config.as_deref(), row, selected);
+                let result = persist_notify(language, self.config.as_deref(), row, selected);
                 self.state.save_result(row, result.is_ok());
                 if let Ok(saved) = result {
                     self.notify = saved;
@@ -266,7 +268,7 @@ impl SettingsWindow {
             ui.ctx().request_repaint();
         }
         if let Some(action) = response.action {
-            self.release.action(action, &mut self.state);
+            self.release.action(language, action, &mut self.state);
             ui.ctx().request_repaint();
         }
         if response.closed {
@@ -278,6 +280,7 @@ impl SettingsWindow {
 }
 
 fn persist_notify(
+    language: Language,
     config: Option<&Path>,
     row: SettingRow,
     enabled: bool,
@@ -298,7 +301,7 @@ fn persist_notify(
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
         }
-        WatchConfig::save_selections(config, watch.log_dir.as_deref(), notify)?;
+        WatchConfig::save_selections(language, config, watch.log_dir.as_deref(), notify)?;
         Ok(notify)
     };
     save().inspect_err(|error: &std::io::Error| {
