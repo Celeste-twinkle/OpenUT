@@ -6,6 +6,7 @@
 mod engine;
 mod fit;
 mod learning;
+mod mix;
 mod model;
 mod params;
 mod parts;
@@ -20,6 +21,7 @@ pub use engine::{
 };
 pub use fit::{FitBaseline, FitCohortCounts, FitEvent, FitEventKind, FitSignature, FitStatus};
 pub use learning::{LearningRuleStatistics, WrongResume};
+pub use mix::MixDiagnostics;
 pub use params::{ParameterError, Params};
 pub use parts::{PartEvent, PartEventKind, PartStatus};
 pub use prior::{

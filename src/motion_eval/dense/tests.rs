@@ -8,6 +8,7 @@ use super::*;
 mod counting;
 mod intervals;
 mod learning;
+mod mix;
 mod options;
 
 fn options(paths: &[&Recording], args: &[&str]) -> Options {

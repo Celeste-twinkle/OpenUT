@@ -305,6 +305,7 @@ fn hip_features_match_direct_formula_and_world_transform_invariance() {
                 .map(|i| [0.01 * (i as f64).sin(), 0.02 * (i as f64).cos(), -0.01])
                 .collect(),
         ),
+        factor: None,
         range: None,
     };
     let actual = frozen.predict(&frame).unwrap();
