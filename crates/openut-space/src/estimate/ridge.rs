@@ -32,6 +32,23 @@ const HIP_START: usize = BASE + MAX_SLOTS * SLOT;
 const HIP_OWN: usize = HIP_START + 3;
 const FEATURES: usize = HIP_START + HIP;
 
+/// A sent torso pose, never a training observation or a replacement raw pose.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EstimatedTorso {
+    pub(super) dev: u32,
+    pub(super) at_us: u64,
+    pub(super) position: Vec3,
+    pub(super) rotation: crate::Quat,
+    pub(super) variance: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TorsoError {
+    slot: u8,
+    variance: f64,
+    yaw: Mat3,
+}
+
 /// The most recent frozen-model score comparison. Coordinates stay in memory.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RidgeScoreObservation {
@@ -73,6 +90,7 @@ pub(super) struct Frame {
     values: [f64; FEATURES],
     origin: Vec3,
     yaw: Mat3,
+    torso_error: Option<TorsoError>,
 }
 impl Frame {
     fn local(&self, position: Vec3) -> Vec3 {
@@ -160,6 +178,7 @@ impl Frame {
             values,
             origin,
             yaw,
+            torso_error: None,
         }
     }
     fn finite(self) -> Option<Self> {
@@ -203,6 +222,51 @@ pub(super) struct Frozen {
     range: Option<Arc<([f64; FEATURES], [f64; FEATURES])>>,
 }
 impl Frozen {
+    /// The shared torso position perturbs the two position groups in opposite
+    /// directions. Keep their cross term by squaring the difference, not each
+    /// group separately (unlearned-posture 6.1).
+    pub(super) fn torso_variance(&self, frame: &Frame) -> Option<f64> {
+        let Some(error) = frame.torso_error else {
+            return Some(0.0);
+        };
+        if self.mask & (1 << error.slot) == 0 {
+            return Some(0.0);
+        }
+        let start = BASE + SLOT * usize::from(error.slot);
+        let mut waist = [[0.0; 3]; 3];
+        let mut hip = [[0.0; 3]; 3];
+        for (index, coefficient) in indices(self.mask).zip(self.coefficients.iter()) {
+            if (start..start + 3).contains(&index) {
+                waist[index - start] = *coefficient;
+            }
+            if (HIP_START..HIP_START + 3).contains(&index) {
+                hip[index - HIP_START] = *coefficient;
+            }
+        }
+        let mut norm = 0.0;
+        for output in 0..3 {
+            for axis in 0..3 {
+                let derivative: f64 = (0..3)
+                    .map(|i| {
+                        waist[i][output] * frame.yaw.rows[axis][i]
+                            - hip[i][output] * error.yaw.rows[axis][i]
+                    })
+                    .sum();
+                norm += derivative * derivative;
+            }
+        }
+        let variance = error.variance * norm / 3.0;
+        (variance.is_finite() && variance >= 0.0).then_some(variance)
+    }
+    pub(super) fn prediction_variance(&self, frame: &Frame, params: &Params) -> Option<f64> {
+        let variance = self.sigma.max(0.01).powi(2)
+            * (1.0 + params.mix_gain * (self.leverage(frame)? - 1.0).max(0.0));
+        if frame.torso_error.is_some() {
+            Some(variance + self.torso_variance(frame)?)
+        } else {
+            Some(variance)
+        }
+    }
     pub(super) fn leverage(&self, frame: &Frame) -> Option<f64> {
         let (lower, weight) = self.factor.as_ref()?;
         leverage(lower, *weight, frame.features(self.mask))
@@ -1362,6 +1426,65 @@ impl Ridge {
         }
         frame.finite()
     }
+    /// Build a prediction-only frame using the fixed slots. This neither
+    /// assigns slots nor observes the synthetic reference in any learner.
+    pub(super) fn estimated_frame(
+        &self,
+        sample: &TrackerSample,
+        refs: &BTreeMap<ReferenceId, Reference>,
+        torso: EstimatedTorso,
+        params: &Params,
+    ) -> Option<Frame> {
+        if sample.dev == torso.dev
+            || self.torso != Some(torso.dev)
+            || !torso.variance.is_finite()
+            || torso.variance < 0.0
+        {
+            return None;
+        }
+        let slot = self
+            .slots
+            .iter()
+            .position(|id| *id == ReferenceId::Tracker(torso.dev))?;
+        let mut prediction_refs = refs.clone();
+        prediction_refs.insert(
+            ReferenceId::Tracker(torso.dev),
+            Reference {
+                id: ReferenceId::Tracker(torso.dev),
+                at_us: torso.at_us,
+                position: torso.position,
+                rotation: torso.rotation,
+                valid: true,
+                worn: None,
+            },
+        );
+        let axes = Axes::new(sample, &prediction_refs)?;
+        let mut frame = Frame::measure(
+            &axes,
+            &self.slots,
+            self.torso,
+            sample.dev,
+            &prediction_refs,
+            params,
+        )
+        .finite()?;
+        let rotation = torso.rotation.normalized()?.to_matrix();
+        let forward = rotation * Vec3::new(1.0, 0.0, 0.0);
+        let heading = Vec3::new(forward.x, 0.0, forward.z);
+        // The hip group is absent when the torso x-axis is near vertical.
+        let yaw = if heading.norm() >= 0.2 {
+            let h = heading * heading.norm().recip();
+            Mat3::new([[-h.z, 0.0, -h.x], [0.0, 1.0, 0.0], [h.x, 0.0, -h.z]])
+        } else {
+            Mat3::IDENTITY
+        };
+        frame.torso_error = Some(TorsoError {
+            slot: slot as u8,
+            variance: torso.variance,
+            yaw,
+        });
+        Some(frame)
+    }
     pub(super) fn observe(
         &mut self,
         frame: &Frame,
@@ -1578,7 +1701,23 @@ impl Ridge {
     }
     /// The same preferred, ready subset without an OOD selection gate.
     pub(super) fn mix_candidate(&self, frame: &Frame, params: &Params) -> Option<Frozen> {
-        let mut model = self.best(frame, true, params)?;
+        let mut model = if params.torso_est == 1.0 && frame.torso_error.is_some() {
+            let mut best: Option<(Frozen, f64)> = None;
+            for index in self.usable(frame.mask, true, params) {
+                let Some(candidate) = self.subsets[index].frozen() else {
+                    continue;
+                };
+                let Some(variance) = candidate.prediction_variance(frame, params) else {
+                    continue;
+                };
+                if best.as_ref().is_none_or(|(_, old)| variance < *old) {
+                    best = Some((candidate, variance));
+                }
+            }
+            best?.0
+        } else {
+            self.best(frame, true, params)?
+        };
         model.range = Some(Arc::new(self.range(model.mask, params)));
         model.factor.as_ref()?;
         Some(model)
@@ -1933,3 +2072,7 @@ mod tests;
 
 #[cfg(test)]
 mod mix_tests;
+
+#[cfg(test)]
+#[path = "ridge/torso_est_tests.rs"]
+mod torso_est_tests;

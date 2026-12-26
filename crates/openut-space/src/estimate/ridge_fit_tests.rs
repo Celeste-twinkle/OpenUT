@@ -248,6 +248,7 @@ fn mismatching_startup_signature_is_rejected_even_with_zero_prediction_error_but
                 values: [0.0; FEATURES],
                 origin: Vec3::ZERO,
                 yaw: Mat3::IDENTITY,
+                torso_error: None,
             };
             let sample = TrackerSample {
                 dev: 1,

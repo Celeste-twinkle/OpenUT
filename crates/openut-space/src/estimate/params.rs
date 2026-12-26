@@ -59,6 +59,8 @@ pub struct Params {
     pub mix_range: f64,
     pub mix_offset_tau_s: f64,
     pub mix_joint: f64,
+    /// Use the last sent torso only as an uncertain prediction input.
+    pub torso_est: f64,
     pub resume_fix: f64,
     pub ref_guard_hmd_m: f64,
     pub ref_guard_jump_m: f64,
@@ -167,6 +169,7 @@ impl Default for Params {
             mix_range: 0.1,
             mix_offset_tau_s: 1.0,
             mix_joint: 0.0,
+            torso_est: 0.0,
             resume_fix: 0.0,
             ref_guard_hmd_m: 2.5,
             ref_guard_jump_m: 0.2,
@@ -308,6 +311,7 @@ impl Params {
             || self.ridge_ready_samples == 0
             || [
                 self.mix_joint,
+                self.torso_est,
                 self.turn_select,
                 self.resume_fix,
                 self.learn_guard,
@@ -328,7 +332,7 @@ impl Params {
             .any(|value| value != 0.0 && value != 1.0)
             || ![0.0, 1.0, 2.0].contains(&self.ood_mix)
             || self.mix_gain > 100.0
-            || (self.mix_joint == 1.0 && self.ood_mix != 2.0)
+            || ((self.mix_joint == 1.0 || self.torso_est == 1.0) && self.ood_mix != 2.0)
             || ![0.0, 1.0, 2.0].contains(&self.turn_ood)
             || ![1.0, 2.0, 3.0].contains(&self.runaway_rule)
             || self.fit_votes == 0
@@ -471,6 +475,7 @@ impl Params {
                 "mix_range" => next.mix_range = v,
                 "mix_offset_tau_s" => next.mix_offset_tau_s = v,
                 "mix_joint" => next.mix_joint = v,
+                "torso_est" => next.torso_est = v,
                 "resume_fix" => next.resume_fix = v,
                 "ref_guard_hmd_m" => next.ref_guard_hmd_m = v,
                 "ref_guard_jump_m" => next.ref_guard_jump_m = v,
@@ -505,8 +510,12 @@ impl Params {
         // --set mix_joint=1 --set ood_mix=2 is independent of argument order.
         let mut scalar_check = next.clone();
         scalar_check.mix_joint = 0.0;
+        scalar_check.torso_est = 0.0;
         scalar_check.validate()?;
-        if next.mix_joint != 0.0 && next.mix_joint != 1.0 {
+        if [next.mix_joint, next.torso_est]
+            .into_iter()
+            .any(|value| value != 0.0 && value != 1.0)
+        {
             return Err(error());
         }
         *self = next;
@@ -914,6 +923,37 @@ mod mix_tests {
             p.validate().unwrap();
             p.set("ood_mix", "1").unwrap();
             assert!(p.validate().is_err());
+        }
+    }
+}
+
+#[cfg(test)]
+mod torso_est_tests {
+    use super::*;
+    #[test]
+    fn torso_est_defaults_off_validates_boolean_and_checks_the_final_combination() {
+        assert_eq!(Params::default().torso_est, 0.0);
+        for mode in [0.0, 1.0, 2.0] {
+            let p = Params {
+                torso_est: 1.0,
+                ood_mix: mode,
+                ..Params::default()
+            };
+            assert_eq!(p.validate().is_ok(), mode == 2.0);
+        }
+        for value in ["-1", "2", "NaN", "inf"] {
+            assert!(Params::default().set("torso_est", value).is_err());
+        }
+        for first in [true, false] {
+            let mut p = Params::default();
+            if first {
+                p.set("torso_est", "1").unwrap();
+            }
+            p.set("ood_mix", "2").unwrap();
+            if !first {
+                p.set("torso_est", "1").unwrap();
+            }
+            assert!(p.validate().is_ok());
         }
     }
 }

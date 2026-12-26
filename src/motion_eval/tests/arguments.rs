@@ -279,3 +279,73 @@ fn part_turn_help_names_the_defaults_alias_and_order() {
         assert!(HELP.contains(word), "{word}");
     }
 }
+
+#[test]
+fn torso_est_requires_the_final_mix_two_value_in_globals_and_variants() {
+    for values in [
+        vec!["night", "--set", "torso_est=1", "--set", "ood_mix=2"],
+        vec!["night", "--set", "ood_mix=2", "--set", "torso_est=1"],
+        vec!["night", "--variant", "m=ridge,torso_est=1,ood_mix=2"],
+        vec!["night", "--variant", "m=ridge,ood_mix=2,torso_est=1"],
+    ] {
+        let options = parse(&values).unwrap();
+        let params = options
+            .variants
+            .first()
+            .map_or(&options.params, |v| &v.params);
+        assert_eq!((params.torso_est, params.ood_mix), (1.0, 2.0));
+    }
+    for values in [
+        vec!["private-night", "--set", "torso_est=1"],
+        vec![
+            "private-night",
+            "--set",
+            "ood_mix=1",
+            "--set",
+            "torso_est=1",
+        ],
+        vec![
+            "private-night",
+            "--variant",
+            "m=ridge,torso_est=1,ood_mix=0",
+        ],
+        vec![
+            "private-night",
+            "--set",
+            "ood_mix=2",
+            "--set",
+            "torso_est=1",
+            "--variant",
+            "m=ridge,ood_mix=1",
+        ],
+        vec!["private-night", "--set", "torso_est=2"],
+    ] {
+        let error = parse(&values).unwrap_err();
+        assert!(!error.contains("private-night"));
+    }
+}
+
+#[test]
+fn explicit_zero_and_a_variant_disabling_the_global_torso_are_recorded() {
+    let zero = parse(&["night", "--set", "torso_est=0"]).unwrap();
+    assert_eq!(zero.params.torso_est, 0.0);
+    assert_eq!(
+        zero.overrides.get("torso_est").map(String::as_str),
+        Some("0")
+    );
+    let o = parse(&[
+        "night",
+        "--set",
+        "ood_mix=2",
+        "--set",
+        "torso_est=1",
+        "--variant",
+        "off=ridge,torso_est=0",
+    ])
+    .unwrap();
+    assert_eq!(o.variants[0].params.torso_est, 0.0);
+    assert_eq!(
+        o.variants[0].overrides.get("torso_est").map(String::as_str),
+        Some("0")
+    );
+}

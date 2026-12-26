@@ -54,6 +54,7 @@ fn range_weight_uses_the_unscaled_largest_selected_feature_excess() {
         values: [0.0; FEATURES],
         origin: Vec3::ZERO,
         yaw: Mat3::IDENTITY,
+        torso_error: None,
     };
     frame.values[1] = 1.25;
     let params = Params {

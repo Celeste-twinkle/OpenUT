@@ -125,6 +125,24 @@ impl State {
         self.pairs = self.pairs.saturating_add(1);
         self.coefficients = nnls(self.gram, self.rhs);
     }
+    pub(super) fn holding_variance(
+        &self,
+        sample: &TrackerSample,
+        refs: &BTreeMap<ReferenceId, Reference>,
+    ) -> Option<f64> {
+        if !self.ready() {
+            return None;
+        }
+        let anchor = self.anchor?;
+        let hmd = refs.get(&ReferenceId::Hmd)?;
+        let variance = hold_variance(
+            self.coefficients,
+            anchor,
+            sample.rotation.normalized()?,
+            hmd.position,
+        );
+        (variance.is_finite() && variance >= 0.0).then_some(variance)
+    }
     pub(super) fn remember(
         &mut self,
         sample: &TrackerSample,
@@ -218,7 +236,11 @@ impl State {
                 },
             });
         }
-        let var_r = ridge_variance(model.sigma, leverage, params.mix_gain);
+        let var_r = if params.torso_est == 1.0 {
+            model.prediction_variance(frame, params)?
+        } else {
+            ridge_variance(model.sigma, leverage, params.mix_gain)
+        };
         let hold = active
             .anchor
             .zip(refs.get(&ReferenceId::Hmd))
