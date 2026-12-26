@@ -103,8 +103,29 @@ pub fn system_fonts_dir() -> Option<PathBuf> {
 }
 
 #[cfg(test)]
+fn font_inventory_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_inventory_records_fixed_width_lowercase_sha256() {
+        assert_eq!(
+            font_inventory_sha256(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            font_inventory_sha256(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 
     #[test]
     fn every_registered_language_has_only_its_own_ordered_candidates() {
@@ -133,7 +154,6 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_evidence {
     use super::*;
-    use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
 
     #[test]
@@ -151,7 +171,7 @@ mod windows_evidence {
             .map(|file| match std::fs::read(folder.join(file)) {
                 Ok(bytes) => serde_json::json!({
                     "file": file, "present": true, "bytes": bytes.len(),
-                    "sha256": format!("{:x}", Sha256::digest(&bytes)),
+                    "sha256": font_inventory_sha256(&bytes),
                 }),
                 Err(error) => serde_json::json!({
                     "file": file, "present": false, "error_kind": format!("{:?}", error.kind()),
