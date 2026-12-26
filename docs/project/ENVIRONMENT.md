@@ -36,7 +36,7 @@
 | 対象 | 状態 | 根拠 | 確かめた日 |
 |---|---|---|---|
 | Claude のスケジュール済みタスク 5 つ（PM の毎日 13:07、設計の Issue 用と PR 用、UI/UX デザインの Issue 用と PR 用） | 動作確認済み（PM と設計は、12/3 に起動している。UI/UX デザインの直近の起動は確かめていない） | `claude-runner.md`、#369・PR #372 の `着手:` | 12/3 |
-| イベントのサーバー（Cloudflare Workers。`https://openut-handoff-events.ryou79pd.workers.dev`。`tools/handoff-events`） | 動作確認済み。Worker の変数 `COOLDOWN_SEC` は 600（オーナーが 12/2 18:31 に設定。報告済み） | D-105、D-115、D-118、PR #255 | 12/3 |
+| イベントのサーバー（Cloudflare Workers。`https://openut-handoff-events.ryou79pd.workers.dev`。`tools/handoff-events`） | 動作確認済み。**Worker の変数は `tools/handoff-events/wrangler.jsonc` の `vars` に書く**（D-392。ダッシュボードで足した変数は、次のデプロイで消える）。本番のクールダウンは 4 時間（`COOLDOWN_SEC` = `14400`。D-288）の決まりだが、12/23 19:01 のデプロイでダッシュボードの変数が消え、12/26 23:28 に届いた通知でも 10 分のまま（12/27 0:30 に `/status` で確認）。PR #1272 が main に入ると 4 時間に戻る（入ったあと、`/status` の `log` で確認する） | D-105、D-115、D-118、D-288、D-392、PR #255、PR #1272 | 12/27 |
 | ChatGPT のコネクター「OpenUT handoff events」と、イベントで起動するタスク 2 つ（実装、レビュー） | 動作確認済み（12/3 も、ラベルで実装とレビューが起動している）。タスクの指示文を main の `claude-runner.md` の文に差し替えたことは、報告済み（代理投稿。指示文そのものは PM から読めない） | D-105、#307 の 12/3 のコメント | 12/3 |
 | 起動用の PR（#1）で起動する古いタスク | 失効（使わない。D-105） | `roles/README.md` の 3 章 | 12/2 |
 | ドキュメント担当を PC で動かす設定（Antigravity の CLI、タスク スケジューラ。`tools/docs-runner/`） | 失効（クラウドの方式に置き換えた。残りの設定は頼まない。`tools/docs-runner/` は DA-6 で消す。#474。PC に済んだ分が残っているかは未確認） | D-113、D-140、D-144、D-186、#224 | 12/4 |
