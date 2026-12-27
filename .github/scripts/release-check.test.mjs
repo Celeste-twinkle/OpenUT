@@ -196,6 +196,26 @@ test('update notes follow the published v0.1.1 headings, report placement and en
   }
 });
 
+test('notes mark the changes that the update screen shows, on lines of their own', () => {
+  // docs/design/localization.md, section 8.4: the application looks for these
+  // markers and shows the first lines between them (src/update.rs).
+  const next = '0.1.3';
+  const candidate = checkedPlan({ ...inputs(), tag: `v${next}`, version: next,
+    changelog: `## ${next}\n\n### 変更点\n\n- Changed.\n\n### 既知の問題\n\n- Still under investigation.\n` });
+  const lines = releaseNotes(candidate, notesTemplate, output.replace(version, next), checksum.replace(version, next))
+    .split('\n');
+  const markers = lines.flatMap((line, index) => line.includes('openut:changes') ? [[index, line]] : []);
+  assert.deepEqual(markers.map(([, line]) => line), ['<!-- openut:changes ja -->', '<!-- openut:changes end -->']);
+  const [[start], [end]] = markers;
+  // No blank line after the opening marker: the application counts lines from there.
+  assert.deepEqual(lines.slice(start + 1, start + 4), ['## 変更点', '', '- Changed.']);
+  assert.equal(lines[end - 1], '- Still under investigation.');
+  // Earlier applications show the first ten lines of the body: keep the markers below them.
+  assert.ok(start >= 10);
+  assert.ok(lines.indexOf('## インストール方法') < start);
+  assert.ok(end < lines.findIndex(line => line.startsWith('不具合が発生した場合')));
+});
+
 test('the initial release omits update instructions but stable releases still include them', () => {
   const first = releaseNotes(plan(), notesTemplate, output, checksum);
   assert.ok(first.startsWith('## インストール方法\n'));
