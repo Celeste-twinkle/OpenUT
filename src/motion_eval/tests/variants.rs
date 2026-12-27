@@ -730,3 +730,24 @@ fn recorded_float_boundaries_classify_three_and_ten_cm_and_the_inclusive_first_q
         );
     }
 }
+
+#[test]
+fn torso_est_omitted_keeps_old_fields_and_explicit_zero_is_recorded_only_as_requested() {
+    let fixture = Fixture::new(&private_rows(6));
+    for suffix in [vec![], vec!["--json"], vec!["--intervals"]] {
+        let mut zero = suffix.clone();
+        zero.extend(["--set", "torso_est=0"]);
+        let omitted = output(&[&fixture.0], &suffix);
+        assert!(!std::str::from_utf8(&omitted).unwrap().contains("torso_est"));
+        let explicit = output(&[&fixture.0], &zero);
+        if suffix.contains(&"--intervals") {
+            assert!(omitted == explicit, "intervals have no settings metadata");
+        } else {
+            assert!(
+                std::str::from_utf8(&explicit)
+                    .unwrap()
+                    .contains("torso_est")
+            );
+        }
+    }
+}

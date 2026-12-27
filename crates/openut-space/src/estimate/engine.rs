@@ -37,6 +37,9 @@ mod runaway_tests;
 #[cfg(test)]
 #[path = "engine_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "torso_est_tests.rs"]
+mod torso_est_tests;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LearningGuardStatistics {
@@ -196,6 +199,7 @@ struct Tracker {
     ridge: Option<Ridge>,
     ridge_active: Option<FrozenRidge>,
     mix: mix::State,
+    estimated_torso: Option<ridge::EstimatedTorso>,
     ridge_ever_used: bool,
     ridge_available_mask: Option<u8>,
     loss_rotation: Option<Quat>,
@@ -232,6 +236,7 @@ impl Default for Tracker {
             ridge: None,
             ridge_active: None,
             mix: mix::State::default(),
+            estimated_torso: None,
             ridge_ever_used: false,
             ridge_available_mask: None,
             loss_rotation: None,
@@ -1064,7 +1069,34 @@ impl Estimator {
             (Method::Ridge, Some(_)) => self.params.turn_foot_deg,
             _ => self.params.turn_undecided_deg,
         };
+        let estimated_torso = (self.params.torso_est == 1.0
+            && mix_enabled
+            && base_status(sample.status) == 4
+            && self
+                .trackers
+                .get(&sample.dev)
+                .is_some_and(|t| t.mix.ready()))
+        .then(|| self.known_torso())
+        .flatten()
+        .filter(|&torso| {
+            torso != sample.dev
+                && self.connected.contains(&torso)
+                && !self.misplaced(torso)
+                && !self.torso_distance.excludes(sample.at_us)
+        })
+        .and_then(|torso| self.trackers.get(&torso))
+        .filter(|torso| torso.stop.is_none() && torso.last_status == 4)
+        .and_then(|torso| torso.estimated_torso)
+        .filter(|torso| {
+            sample
+                .at_us
+                .checked_sub(torso.at_us)
+                .is_some_and(|age| age <= 100_000)
+        });
         let t = self.trackers.entry(sample.dev).or_default();
+        if self.params.torso_est == 1.0 {
+            t.estimated_torso = None;
+        }
         t.pending = None;
         t.mix.enabled = mix_enabled;
         if !mix_enabled {
@@ -1171,6 +1203,13 @@ impl Estimator {
         } else {
             None
         };
+        let frame = estimated_torso
+            .and_then(|torso| {
+                t.ridge
+                    .as_ref()?
+                    .estimated_frame(&sample, &ridge_refs, torso, &self.params)
+            })
+            .or(frame);
         t.ridge_available_mask = frame.as_ref().map(|frame| frame.mask);
         let dt = t
             .last_at
@@ -1201,6 +1240,7 @@ impl Estimator {
         let mut state = sample.state;
         let mut velocity = sample.velocity;
         let mut clamped = false;
+        let mut sent_variance = None;
         let continues = self.params.runaway_return == 1.0;
         if status == 2 && t.stop.is_some() {
             if let Some(stop) = &mut t.stop
@@ -1562,14 +1602,15 @@ impl Estimator {
                 let prediction = if let Some(active) = &t.mix.active {
                     t.mix
                         .predict(active, &a.model, frame, &sample, &refs, &self.params)
-                        .map(|p| (p.position, Some(p.diagnostics)))
+                        .map(|p| (p.position, Some(p.diagnostics), Some(p.variance)))
                 } else {
-                    a.model.predict(frame).map(|p| (p, None))
+                    a.model.predict(frame).map(|p| (p, None, None))
                 };
-                if let (Some((prediction, diagnostics)), Some(reference)) =
+                if let (Some((prediction, diagnostics, variance)), Some(reference)) =
                     (prediction, refs.get(&ReferenceId::Hmd))
                 {
                     t.mix.diagnostics = diagnostics;
+                    sent_variance = variance;
                     let mut ridge_params = self.params.clone();
                     ridge_params.offset_tau_s = if t.mix.active.is_some() {
                         ridge_params.mix_offset_tau_s
@@ -1727,6 +1768,27 @@ impl Estimator {
             snapshot: previous_phase == Phase::Tracking && t.last_status == 2,
             referenceable: status == 2 && t.phase == Phase::Tracking && state == 0,
         });
+        if self.params.torso_est == 1.0
+            && mix_torso
+            && mix_enabled
+            && status == 4
+            && state < 2
+            && t.stop.is_none()
+            && t.mix.ready()
+        {
+            let variance = sent_variance.or_else(|| {
+                (t.phase == Phase::Holding && !t.turned)
+                    .then(|| t.mix.holding_variance(&sample, &refs))
+                    .flatten()
+            });
+            t.estimated_torso = variance.map(|variance| ridge::EstimatedTorso {
+                dev: sample.dev,
+                at_us: sample.at_us,
+                position,
+                rotation: sample.rotation,
+                variance,
+            });
+        }
         t.last_position = if state < 2 { Some(position) } else { previous };
         t.last_at = Some(sample.at_us);
         t.last_status = status;
