@@ -14,14 +14,18 @@ function memoryStore() {
   return {
     data,
     get: async (key) => structuredClone(data.get(key)),
-    put: async (key, value) => void data.set(key, structuredClone(value)),
+    put: async (key, value) => {
+      // Match Durable Object storage: prepare every value before changing any key.
+      const entries = typeof key === 'string' ? [[key, value]] : Object.entries(key);
+      for (const [name, entry] of structuredClone(entries)) data.set(name, entry);
+    },
     delete: async (key) => data.delete(key),
     list: async ({ prefix }) =>
       new Map([...data].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, structuredClone(v)])),
   };
 }
 
-async function harness(overrides = {}) {
+async function harness(overrides = {}, versionId) {
   const keys = await crypto.subtle.generateKey(
     { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
     true,
@@ -66,6 +70,7 @@ async function harness(overrides = {}) {
     schedule: async (at) => void state.alarms.push(at),
     sleep: async () => {},
     config,
+    versionId,
   };
   const app = createApp(deps);
   // A new instance on the same storage, as after a restart of the Durable Object.
@@ -897,7 +902,7 @@ test('a stop between the writes that record a delivery never sends its reports a
   assert.equal(await h.report('impl', 1), 'delivered');
   recording = false;
   const [sent] = h.events();
-  assert.ok(snapshots.length >= 4, 'the delivery is recorded in several writes');
+  assert.equal(snapshots.length, 2, 'one delivery write and one separate log of the incoming report');
 
   for (const [n, data] of snapshots.entries()) {
     const g = await harness();
@@ -922,10 +927,114 @@ test('a stop between the writes that record a delivery never sends its reports a
   }
 });
 
+const FOUR_HOURS = 4 * 3600_000;
+const TWO_HOURS_26_MINUTES = (2 * 60 + 26) * 60_000;
+
+test('a stop while recording an alarm delivery never starts another event before the cooldown', async () => {
+  const h = await harness({ cooldownMs: FOUR_HOURS });
+  await h.subscribe('impl');
+  const firstAt = h.state.now;
+  assert.equal(await h.report('impl', 1), 'delivered');
+  h.state.now += 60_000;
+  assert.equal(await h.report('impl', 2), 'cooldown');
+  const alarmAt = firstAt + FOUR_HOURS;
+  assert.equal(h.state.alarms.at(-1), alarmAt);
+
+  // The callback sees the event before any of the writes that record its
+  // result. Model a stop there and after each subsequent storage operation.
+  const snapshots = [];
+  const { put, delete: remove } = h.store;
+  const snap = () => snapshots.push(structuredClone(h.store.data));
+  h.state.statusFor = (_url, body) => {
+    if (body.type !== 'verification') snap();
+  };
+  h.store.put = async (...args) => {
+    await put(...args);
+    if (snapshots.length) snap();
+  };
+  h.store.delete = async (...args) => {
+    const removed = await remove(...args);
+    if (snapshots.length) snap();
+    return removed;
+  };
+  h.state.now = alarmAt;
+  await h.app.flushAll();
+  assert.ok(snapshots.length >= 2);
+  const delivery = h.events().at(-1);
+  assert.deepEqual(delivery.body.data.items.map((i) => i.number), [2]);
+
+  for (const [index, data] of snapshots.entries()) {
+    const g = await harness({ cooldownMs: FOUR_HOURS });
+    for (const [key, value] of data) g.store.data.set(key, value);
+    g.state.now = alarmAt + h.config.sendLeaseMs;
+    await g.restart().flushAll();
+    g.state.now = alarmAt + TWO_HOURS_26_MINUTES;
+    const outcome = await g.report('impl', 3);
+    assert.deepEqual(g.events().map((e) => e.id), g.events().map(() => delivery.id),
+      `after ${index} writes: any delivery before 4 hours must reuse the in-flight event ID`);
+    assert.equal(outcome, 'cooldown', `after ${index} writes: the next event waits`);
+  }
+});
+
+test('a report at 2h26 waits for the four-hour batch and status explains both deliveries', async () => {
+  const versionId = '8ffd7d33-95b3-4a3f-941d-986313f8043f';
+  const h = await harness({ cooldownMs: FOUR_HOURS }, versionId);
+  const subscription = (await h.subscribe('impl')).result;
+  const status = async () => (await h.app.handle(new Request('https://x.example/status'))).json();
+  const start = h.state.now;
+  let data = await status();
+  assert.equal(data.version, '8ffd7d33');
+  assert.equal(data.cooldownSec, 14400);
+  assert.equal(data.roles.impl.dueAt, start, 'the first report can go right away');
+  assert.equal(data.roles.review.dueAt, null, 'there is no subscriber');
+
+  assert.equal(await h.report('impl', 1), 'delivered');
+  data = await status();
+  const next = start + FOUR_HOURS;
+  assert.equal(data.roles.impl.dueAt, next);
+  const first = data.log.find((line) => line.includes('impl: delivered #1'));
+  assert.match(first, /; lastAt=none cooldownSec=14400 version=8ffd7d33$/);
+
+  h.state.now = start + TWO_HOURS_26_MINUTES;
+  assert.equal(await h.report('impl', 2), 'cooldown');
+  assert.equal((await status()).roles.impl.dueAt, next);
+  h.state.now += 60_000;
+  assert.equal(await h.report('impl', 3), 'cooldown');
+  assert.equal(h.state.alarms.at(-1), next);
+  h.state.now = next - 1;
+  await h.app.flushAll();
+  assert.equal(h.events().length, 1);
+  h.state.now = next;
+  await h.app.flushAll();
+  assert.equal(h.events().length, 2);
+  assert.deepEqual(h.events()[1].body.data.items.map((i) => i.number), [2, 3]);
+
+  data = await status();
+  assert.equal(data.roles.impl.dueAt, next + FOUR_HOURS);
+  assert.deepEqual(data.roles.impl.pending, []);
+  const second = data.log.find((line) => line.includes('impl: delivered #2 #3'));
+  assert.ok(second.endsWith(`; lastAt=${new Date(start).toISOString()} cooldownSec=14400 version=8ffd7d33`));
+  const publicStatus = JSON.stringify(data);
+  for (const hidden of [versionId, subscription.id, SECRET, CALLBACK]) {
+    assert.equal(publicStatus.includes(hidden), false);
+  }
+});
+
+test('delivery works and diagnostics show null when version metadata is unavailable', async () => {
+  const h = await harness();
+  await h.subscribe('impl');
+  assert.equal(await h.report('impl', 1), 'delivered');
+  const status = await (await h.app.handle(new Request('https://x.example/status'))).json();
+  assert.equal(status.cooldownSec, 600);
+  assert.equal(status.version, null);
+  assert.match(status.log.find((line) => line.includes('impl: delivered #1')), /version=null$/);
+});
+
 test('the deployed Worker takes the production cooldown from wrangler.jsonc', async () => {
   // `wrangler deploy` deletes a variable that exists only in the Cloudflare
   // dashboard, so the 4 hours of D-288 must be listed in the file it deploys.
   const source = await readFile(new URL('./wrangler.jsonc', import.meta.url), 'utf8');
   const config = JSON.parse(source.replace(/^\s*\/\/.*$/gm, ''));
   assert.equal(config.vars?.COOLDOWN_SEC, '14400');
+  assert.equal(config.version_metadata?.binding, 'CF_VERSION_METADATA');
 });
