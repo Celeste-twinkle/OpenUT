@@ -1,7 +1,7 @@
-// The mockups in another language (docs/design/ui/languages.md; #1179). Load it after text.js, calib.js and wrap.js, and
-// before scenarios.js and the script of the page. ?lang=en, zh-Hans, zh-Hant or ko replaces the words, the font and the line breaking; without
-// ?lang nothing changes. The English words are those of docs/design/ui/text/*.toml (#1187). The others are drafts to check
-// the layout with, until #1190 writes the real ones there, with the terms of glossary.toml and the rules of style.md.
+// The mockups in another language (docs/design/ui/languages.md; #1179). Load it after text.js, calib.js, wrap.js
+// and l10n-text.js, and before scenarios.js and the script of the page. ?lang=en, zh-Hans, zh-Hant or ko replaces the words,
+// the font and the line breaking; without ?lang nothing changes. The words are the texts of docs/design/ui/text/*.toml
+// (#1187, #1190), which l10n-text-build.js copies to l10n-text.js. The languages without texts there have drafts.
 // \u00A0 (no-break space) sits between the parts that must stay on one line: a name and its number, a number and its unit.
 (function () {
   "use strict";
@@ -22,208 +22,184 @@
   document.documentElement.style.setProperty("--font", FONT[lang]);
 
   const N = "\u00A0";
-  const T = {
-    // en: the texts of docs/design/ui/text/*.toml (#1187). l10n-fit.js stops when a fixed word here is not one of them.
-    en: {
-      label: (d) => (!d.tail ? (d.host ? "Tracker marked with a star" : "Tracker") : (d.hub ? `Tracker${N}${d.hub}` : "Tracker") + ` (…${d.tail})`),
-      tracking: (a, b) => `Tracking now: ${a} / ${b}`,
-      battery: (t, p, more) => ({ headline: `${t} has a low battery, ${p}%${N}left${more ? ` (+${more}${N}more)` : ""}`, action: "Charge the tracker" }),
-      standby: (t, more) => ({ headline: `${t} disconnected${more ? ` (+${more}${N}more)` : ""}`, action: "Press the power button to turn on the tracker" }),
-      // Not in the .toml files yet: the app does not show this notice (notify.md 2.6).
-      recalib: { headline: "The play area changed", action: "Calibrate again" },
-      cardWord: { "電源オフ": "Off", "未接続": "Not connected", "異常": "Problem", "準備中": "Getting ready", "位置を推定中": "Estimating", "同期中": "Syncing", "USB接続": "USB connected", "接続済み": "Connected" },
-      notice: (rule, stage, t, h, o) => {
-        const more = o && o.more ? ` (+${o.more}${N}more)` : "";
-        const n = {
-          "R1 Raised": ["Tracking hasn't started", `Turn only this tracker off and on again: ${h}`],
-          "R1 Escalated": ["Tracking still hasn't started", `Turn only this tracker off and on again: ${h}`],
-          "R1 Resolved": ["Tracking started", null],
-          "R2 Raised": [`${t} is taking a while to get ready`, `Place it near this tracker and wait: ${h}`],
-          "R3 Raised": [`${t} hasn't started tracking`, "Hold it in front of your chest with the cameras facing out"],
-          "R4 Raised": [`${t} disconnected`, "Make sure it's turned on"],
-          "R4 Resolved": [`${t} connected`, null],
-          "R5 Raised": [`${t} hasn't tracked for at least ${Math.floor(((o && o.wait) || 60) / 60)}${N}min`, "Make sure the cameras aren't covered and the room isn't too dark"],
-        }[`${rule} ${stage}`];
-        return { headline: n[0] + more, action: n[1] };
+  // The languages with texts in the .toml files. t(id, values) is the text of "<file>.<item>" with its {names} filled in.
+  const texts = (window.OpenUTCatalog || {})[lang];
+  const t = (id, values) => {
+    if (!Object.hasOwn(texts, id)) throw new Error(`${id} (${lang}) is not in l10n-text.js: run l10n-text-build.js`);
+    return texts[id].replace(/\{(\w+)\}/g, (all, name) => (values && Object.hasOwn(values, name) ? String(values[name]) : all));
+  };
+  // The headline of a notice that also stands for `more` others (0: none).
+  const merged = (id, values, more) => (more ? t(`${id}_${more === 1 ? "one" : "many"}`, { ...values, count: more }) : t(id, values));
+  const lost = (tracker, more) => (more ? merged("notice.connection_lost", { tracker }, more) : t("common.connection_lost", { tracker }));
+  // "The play area changed". Not in the .toml files: the app does not show this notice yet (notify.md 2.6).
+  const RECALIB = { en: "The play area changed", "zh-Hans": "游玩区已更改" };
+  const catalog = () => ({
+    label: (d) => (!d.tail ? t(d.host ? "common.tracker_host" : "common.tracker") : d.hub ? t("common.tracker_number_tail", { number: d.hub, tail: d.tail }) : t("common.tracker_tail", { tail: d.tail })),
+    rowName: (number) => (number ? t("main_window.tracker_name", { number }) : t("main_window.tracker_name_only")),
+    tracking: (tracking, total) => t("main_window.tracking_count", { tracking, total }),
+    battery: (tracker, percent, more) => ({ headline: merged("notice.battery_low_percent", { tracker, percent }, more), action: t("notice.charge") }),
+    standby: (tracker, more) => ({ headline: lost(tracker, more), action: t("common.press_power_button") }),
+    recalib: RECALIB[lang] && { headline: RECALIB[lang], action: t("calibration.retrying") },
+    cardWord: { "電源オフ": t("main_window.state_off"), "未接続": t("main_window.state_disconnected"), "異常": t("main_window.state_fault"), "準備中": t("main_window.state_preparing"), "位置を推定中": t("main_window.state_estimating"), "同期中": t("main_window.state_syncing"), "USB接続": t("main_window.state_usb"), "接続済み": t("main_window.state_connected") },
+    notice: (rule, stage, tracker, host, o) => {
+      const more = o && o.more, duration = t("common.duration_minutes", { minutes: Math.floor(((o && o.wait) || 60) / 60) });
+      const [headline, action] = {
+        "R1 Raised": () => [merged("notice.tracking_not_started", {}, more), t("notice.restart_tracker", { tracker: host })],
+        "R1 Escalated": () => [merged("notice.tracking_still_not_started", {}, more), t("notice.restart_tracker", { tracker: host })],
+        "R1 Resolved": () => [merged("notice.tracking_started", {}, more), null],
+        "R2 Raised": () => [merged("notice.preparing_slowly", { tracker }, more), t("notice.wait_near_host", { host })],
+        "R3 Raised": () => [merged("notice.tracker_not_started", { tracker }, more), t("notice.show_cameras")],
+        "R4 Raised": () => [lost(tracker, more), t("notice.check_power")],
+        "R4 Resolved": () => [merged("notice.connected", { tracker }, more), null],
+        "R5 Raised": () => [merged("notice.tracking_stopped", { tracker, duration }, more), t("common.check_camera")],
+      }[`${rule} ${stage}`]();
+      return { headline, action };
+    },
+    hubLine: t("main_window.start_hub"),
+    health: { Unreadable: t("common.restart_openut"), Stalled: t("main_window.restart_hub"), FormatMismatch: t("main_window.update_openut") },
+    advice: {
+      powerOn: { headline: t("main_window.waiting_for_trackers"), action: t("main_window.power_on_trackers") },
+      retry: { headline: t("main_window.no_tracker_connected"), action: t("main_window.restart_trackers_or_pair") },
+      pair: { headline: t("main_window.no_tracker_connected"), action: t("main_window.pair_trackers") },
+      reconnect: { headline: t("main_window.no_tracker_connected"), action: t("main_window.restart_trackers") },
+      firstPair: { headline: t("main_window.no_paired_tracker"), action: t("main_window.pair_trackers") },
+      firstPairHub: { headline: t("main_window.no_paired_tracker"), action: t("main_window.pair_in_hub") },
+      unknownHost: { headline: t("common.connected_before_start"), action: t("main_window.restart_all_trackers") },
+    },
+    clientWifi: (tracker) => ({ headline: t("main_window.tracker_not_linked", { tracker }), action: t("main_window.restart_tracker") }),
+    rowHint: (d) => ({
+      standby: { lead: null, action: t("main_window.turn_on_tracker") },
+      identify: { lead: null, action: t("main_window.still_preparing") },
+      loss: { lead: t("main_window.tracking_stopped", { duration: t("common.duration_minutes", { minutes: Math.floor((d.lostS || 0) / 60) }) }), action: t("common.check_camera") },
+    }[d.hint] || null),
+    words: {
+      overall: { ok: t("main_window.overall_ok"), wait: t("main_window.overall_waiting"), fault: t("main_window.overall_fault") },
+      dongle: { on: t("main_window.dongle_connected"), off: t("main_window.dongle_disconnected") }, dongleName: t("main_window.dongle"),
+      space: { map: { name: t("main_window.tracker_map"), ok: t("main_window.map_ready"), wait: t("main_window.map_creating"), fault: t("main_window.map_needed"), unconfirmed: t("common.checking") },
+               calib: { name: t("main_window.calibration"), ok: t("main_window.calibration_done"), wait: t("main_window.calibration_running"), fault: t("main_window.calibration_needed") } },
+      ops: { pair: { name: t("common.pairing"), button: t("main_window.new_pairing") }, setup: { name: t("common.setup"), button: t("main_window.start_setup") } },
+      cols: { tracker: t("main_window.column_tracker"), state: t("main_window.column_state"), battery: t("main_window.column_battery"), firmware: t("main_window.column_firmware"), actions: t("main_window.column_action") },
+      allOff: t("main_window.power_off_all"), powerOff: t("main_window.power_off"), unpair: t("common.unpair"), settings: t("common.settings"), pickFolder: t("main_window.choose_folder"), back: t("common.back"),
+      frame: { minimize: t("main_window.minimize"), maximize: t("main_window.maximize"), restore: t("main_window.restore"), close: t("common.quit") },
+      pairCloseFailed: t("main_window.pairing_not_closed"),
+      powerFail: (tracker) => ({ headline: t("main_window.power_off_failed", { tracker }), action: t("common.use_power_button") }),
+      set: {
+        title: t("common.settings"), close: t("common.close"),
+        nav: { general: t("settings.general"), steamvr: "SteamVR", report: t("settings.report"), about: t("settings.version") },
+        language: t("settings.language"), languageAuto: t("settings.language_auto"),
+        languageFailed: t("settings.language_font_failed"),
+        autostart: t("settings.start_with_windows"), notifyVr: t("settings.notify_in_vr"), notifyDesktop: t("settings.notify_on_desktop"),
+        freq: t("settings.power_frequency"), freqs: [t("settings.power_frequency_50"), t("settings.power_frequency_60")], estimate: t("settings.estimate_position"), on: t("settings.on"), off: t("settings.off"),
+        docs: { name: t("settings.help"), button: t("settings.open_github") }, license: { name: t("settings.licenses"), button: t("settings.open_folder") },
+        freqPending: t("settings.power_frequency_pending"), saveFailed: t("common.save_failed"),
+        licenseMissing: t("settings.licenses_missing"), licenseCannotOpen: t("settings.licenses_not_opened"),
       },
-      hubLine: "Start VIVE Hub",
-      health: { Unreadable: "Restart OpenUT", Stalled: "Restart VIVE Hub", FormatMismatch: "Update OpenUT to a newer version" },
-      advice: {
-        powerOn: { headline: "Waiting for paired trackers", action: "Turn on the trackers you want to use" },
-        retry: { headline: "No trackers connected", action: "Turn the trackers off and on again.\nIf they still don't connect, open \"Pair new\"." },
-        pair: { headline: "No trackers connected", action: `Open "Pair new", then press and hold the tracker's power button for 2${N}seconds` },
-        reconnect: { headline: "No trackers connected", action: "Turn the trackers off and on again" },
-        firstPair: { headline: "No paired trackers", action: `Open "Pair new", then press and hold the tracker's power button for 2${N}seconds` },
-        firstPairHub: { headline: "No paired trackers", action: "Pair the trackers in VIVE Hub, then restart OpenUT" },
-        unknownHost: { headline: "Some trackers connected before OpenUT started", action: "Turn all trackers off and on again" },
+      dlg: {
+        hub: { title: t("common.hub_running"), body: t("common.quit_hub_and_retry"), ok: t("common.close") },
+        dongle: { title: t("common.dongle_missing"), body: t("common.connect_dongle_and_retry"), ok: t("common.close") },
+        stopHub: { title: t("common.hub_started"), body: t("common.quit_hub_and_restart"), ok: t("common.close") },
+        stopData: { title: t("common.dongle_fault"), body: t("common.restart_openut"), ok: t("common.close") },
+        stopDongle: { title: t("common.dongle_stopped"), body: t("common.connect_dongle_and_restart"), ok: t("common.close") },
+        busyPair: { title: t("common.pairing_running"), body: t("common.retry_after_pairing"), ok: t("common.close") },
+        busySetup: { title: t("common.setup_running"), body: t("common.retry_after_setup"), ok: t("common.close") },
+        busyPower: { title: t("common.powering_off"), body: t("common.retry_after_power_off"), ok: t("common.close") },
+        busyUnpair: { title: t("common.unpairing"), body: t("common.retry_after_unpairing"), ok: t("common.close") },
       },
-      clientWifi: (t) => ({ headline: `${t} can't connect to the other trackers`, action: "Turn it off and on again" }),
-      rowHint: (d) => ({
-        standby: { lead: null, action: "Press the tracker's power button to turn it on" },
-        identify: { lead: null, action: "If \"Getting ready\" doesn't go away after a while, turn the tracker off and on again with its power button" },
-        loss: { lead: `No tracking for ${Math.floor(d.lostS / 60)}${N}min`, action: "Make sure the cameras aren't covered and the room isn't too dark" },
-      }[d.hint] || null),
-      words: {
-        overall: { ok: "Ready", wait: "Waiting", fault: "Problem" },
-        dongle: { on: "Connected", off: "Not connected" }, dongleName: "Dongle",
-        space: { map: { name: "Tracking map", ok: "Ready", wait: "Creating", fault: "Not created", unconfirmed: "Checking" },
-                 calib: { name: "Calibration", ok: "Done", wait: "In progress", fault: "Needed" } },
-        ops: { pair: { name: "Tracker pairing", button: "Pair new" }, setup: { name: "Tracker setup", button: "Start setup" } },
-        cols: { tracker: "PC trackers", state: "Status", battery: "Battery", firmware: "Firmware", actions: "Actions" },
-        allOff: "Turn all off", powerOff: "Turn off", unpair: "Unpair", settings: "Settings", pickFolder: "Choose folder", back: "Back",
-        frame: { minimize: "Minimize", maximize: "Maximize", restore: "Restore", close: "Exit" },
-        pairCloseFailed: "Couldn't finish pairing. Open \"Pair new\", then select \"Done\".",
-        powerFail: (t) => ({ headline: `Couldn't turn off ${t}`, action: "Use the tracker's power button to turn it off" }),
-        set: {
-          title: "Settings", close: "Close",
-          nav: { general: "General", steamvr: "SteamVR", report: "Report a problem", about: "About" },
-          language: "Language", languageAuto: "Automatic (Windows display language)",
-          languageFailed: "Couldn't change the language because its font couldn't be loaded",
-          autostart: "Start OpenUT when Windows starts", notifyVr: "Show notifications in VR", notifyDesktop: "Show notifications on the desktop",
-          freq: "Power frequency", freqs: [`50${N}Hz`, `60${N}Hz`], estimate: "Estimate tracker positions when tracking is lost", on: "On", off: "Off",
-          docs: { name: "Help", button: "Open on GitHub" }, license: { name: "Licenses", button: "Open folder" },
-          freqPending: "Turn the trackers off and on again to apply this change", saveFailed: "Couldn't save the setting",
-          licenseMissing: "Couldn't find the license files", licenseCannotOpen: "Couldn't open the license folder",
-        },
-        dlg: {
-          hub: { title: "VIVE Hub is running", body: "Close VIVE Hub, then try again", ok: "Close" },
-          dongle: { title: "The dongle isn't connected", body: "Connect the dongle to your computer, then try again", ok: "Close" },
-          stopHub: { title: "Tracker controls are unavailable because VIVE Hub started", body: "Close VIVE Hub, then restart OpenUT", ok: "Close" },
-          stopData: { title: "Tracker controls are unavailable because of a problem communicating with the dongle", body: "Restart OpenUT", ok: "Close" },
-          stopDongle: { title: "Tracker controls are unavailable because the dongle was disconnected", body: "Connect the dongle to your computer, then restart OpenUT", ok: "Close" },
-          busyPair: { title: "Pairing is in progress", body: "Try again after pairing finishes", ok: "Close" },
-          busySetup: { title: "Setup is in progress", body: "Try again after setup finishes", ok: "Close" },
-          busyPower: { title: "Turning off the trackers", body: "Try again after the trackers turn off", ok: "Close" },
-          busyUnpair: { title: "Unpairing the tracker", body: "Try again after unpairing finishes", ok: "Close" },
-        },
-        pair: {
-          title: "Tracker pairing", steps: ["Press the power button to turn on the tracker", `Press and hold the power button for 2${N}seconds`],
-          full: [`You can pair up to 5${N}trackers`, "Unpair a tracker you don't use"], fullFive: [`You can pair up to 5${N}trackers`, "Unpair a tracker you don't use"],
-          ended: ["Pairing has timed out", "To pair again, close this screen, then open it again"], remove: "Unpair", done: "Done",
-          unpairFailed: "Couldn't unpair the tracker. Select \"Unpair\" again.",
-        },
-        setup: {
-          title: "Tracker setup", steps: ["Pick a tracker", "Hold still", "Set the center", "Low position", "High position", "Result and saving"],
-          identify: "Pick up one tracker that's blinking green, then press its power button", identifyNote: "Pressing the button deletes the current tracking map",
-          starting: "Point the tracker at your computer and hold it still",
-          center: "Stand in the center of the room, then press the power button", centerNote: "Hold the tracker at chest height and point it at your computer",
-          lowIntro: "Crouch down and point the tracker at your computer", highIntro: "Stand up and point the tracker at your computer",
-          scan: "Swing the tracker up, down, left, and right", turn: `Turn 90${N}degrees to the right`,
-          hint: { slow: "Move the tracker more slowly", room: "Point the tracker's cameras into the room", level: "Hold the tracker straight" },
-          lost: "The tracker lost track of its position", lostNext: "Hold the tracker at chest height, point it at your computer, and keep it still",
-          dist: `About 150${N}cm (5${N}ft)`, height: `120${N}cm+`,
-          scanned: "Scan complete", overall: (q) => `Scan result: ${q}`, quality: { good: "Good", fair: "Fair", poor: "Poor", unknown: "Unknown" },
-          saving: "Saving the tracking map", saved: "Tracking map saved", savedNext: "In the SteamVR dashboard, open OpenUT and calibrate",
-          unconfirmed: "Checking whether the tracking map was saved", unconfirmedNext: "Wait a moment",
-          unknown: "Couldn't confirm that the tracking map was saved", unknownNext: "If tracking doesn't start, run setup again",
-          saveFailed: "Couldn't save the tracking map", again: "Run setup again",
-          cancelled: "There's no tracking map", cancelledPending: "Checking whether the tracking map is still there", cancelledKept: "The tracking map is the same as before setup",
-          fail: {
-            host: (t) => `${t} disconnected`, hub: "Setup stopped because VIVE Hub started", dongle: "Setup stopped because the dongle was disconnected",
-            data: "Setup stopped because of a problem communicating with the dongle", noPose: "The tracker couldn't find its position",
-            timeout: "Setup didn't finish in time", lost: "The tracker couldn't recover its position",
-            quality: "The tracking map wasn't saved because there wasn't enough scan data",
-            qualityMissing: "The tracking map wasn't saved because its quality couldn't be confirmed",
-          },
-          failNext: {
-            host: "Run setup again", hub: "Close VIVE Hub, then restart OpenUT", dongle: "Connect the dongle to your computer, then restart OpenUT",
-            data: "Restart OpenUT", noPose: "Point the tracker's cameras into the room, then try again", timeout: "Run setup again", lost: "Run setup again",
-            quality: "Run setup again", qualityMissing: "Run setup again",
-          },
-          cancel: "Cancel", close: "Close", retry: "Start over",
-          noTracker: { title: "No trackers connected", body: "Turn on a tracker, then try again", ok: "Close" },
-          adopted: { title: "Some trackers connected before OpenUT started", body: "Turn the trackers off and on again, then try again", ok: "Close" },
-        },
-        exit: {
-          title: "Some trackers are still on", cancel: "Cancel", restart: "Restart OpenUT", off: "Turn off and exit",
-          quitTitle: "Exit OpenUT?", quit: "Exit", offing: "Turning off the trackers",
-          failed: (n) => ({ title: n === 1 ? `Couldn't turn off 1${N}tracker` : `Couldn't turn off ${n}${N}trackers`, body: "Use the tracker's power button to turn it off", ok: "Exit" }),
-        },
-        rel: {
-          strip: "New version available", check: "Check for new versions", newer: "New version", update: "Update and restart",
-          page: "Open download page", cancel: "Stop", preparing: "Preparing", restarting: "Restarting",
-          beta: { name: "Get beta versions", desc: "You can try experimental features early, but some problems may remain",
-                  stay: "You'll be notified when the next stable version is available", stable: "Open stable version page" },
-          why: { steamvr: "Close SteamVR, then select the button again", notInstalled: "Install the new version from the download page",
-                 clock: "Set the correct date and time on your computer, then select the button again" },
-          fail: { verify: "Couldn't confirm that the downloaded file is genuine", place: "Couldn't update. Install the new version from the download page." },
-          vr: {
-            openut: "OpenUT driver", registered: "Registered", unregistered: "Not registered", noVr: "SteamVR not found", checking: "Checking",
-            register: "Register", unregister: "Unregister", hub: "VIVE Hub driver", enabled: "On", disabled: "Off", none: "Not installed",
-            disable: "Turn off", restore: "Turn on", howto: "Open guide",
-            restartVr: "Restart SteamVR to apply this change", quitVr: "Close SteamVR, then select the button again",
-            regFailed: "Couldn't register the driver",
-            hubErr: { record: "Couldn't turn the VIVE Hub driver on or off automatically", write: "Couldn't change the SteamVR settings" },
-          },
-          hubAsk: { title: "The VIVE Hub driver for SteamVR is on", ok: "Turn off", later: "Not now", never: "Don't ask again",
-                    body: "If you turn it off, trackers won't appear twice in SteamVR even when VIVE Hub is running.\nYou can turn it back on anytime under \"SteamVR\" in Settings." },
-          report: {
-            file: "Report file", make: "Create", send: "Report the problem", sendButton: "Open on GitHub", making: "Creating the file",
-            done: "Created an anonymized report file", failed: "Couldn't create the file",
-            notOpened: "Couldn't open the folder.\nThe file is in %LOCALAPPDATA%\\OpenUT\\reports.",
-          },
-        },
+      pair: {
+        title: t("common.pairing"), steps: [t("common.press_power_button"), t("dialogs.hold_power_button")],
+        full: [t("dialogs.pairing_full"), t("dialogs.unpair_unused")], fullFive: [t("dialogs.pairing_full"), t("dialogs.unpair_unused")],
+        ended: [t("dialogs.pairing_ended"), t("dialogs.pair_again")], remove: t("common.unpair"), done: t("dialogs.pairing_done"),
+        unpairFailed: t("common.unpair_failed"),
       },
-      calib: {
-        hold: "Hold one tracker and a controller together in one hand",
-        steps: { hold: "Hold both in one hand", eight: "Draw a figure eight" },
-        start: "Start calibration", finish: "Done", again: "Start over", back: "Back", stop: "Stop",
-        left: (s) => `${s}${N}s left`, needed: "Calibration needed", recal: "Recalibration needed", retry: "Calibrate again",
-        calibrated: { headline: "Calibrated", action: "If the positions are off, calibrate again" },
-        collecting: { headline: "Calibrating", move: "Slowly draw a figure eight", Apart: "Keep the tracker and controller together while you move them", Small: "Draw a bigger figure eight" },
-        saving: "Wait a moment",
-        completed: {
-          ready: "Ready to go", readyAction: "Close the dashboard and check the tracker positions", headline: "Calibration complete",
-          waitAction: "Hold the outlined trackers in front of your chest with the cameras facing out",
-          faultAction: "In the main window, check what to do for the outlined trackers",
+      setup: {
+        title: t("common.setup"), steps: [t("setup.step_tracker"), t("setup.step_still"), t("setup.step_center"), t("setup.step_low"), t("setup.step_high"), t("setup.step_result")],
+        identify: t("setup.identify_tracker"), identifyNote: t("setup.replace_existing_map"),
+        starting: t("setup.hold_tracker_still"),
+        center: t("setup.select_room_center"), centerNote: t("setup.hold_at_chest"),
+        lowIntro: t("setup.crouch"), highIntro: t("setup.stand_up"),
+        scan: t("setup.swing_tracker"), turn: t("setup.turn_right"),
+        hint: { slow: t("setup.move_slowly"), room: t("setup.point_camera_into_room"), level: t("setup.hold_level") },
+        lost: t("setup.tracking_lost"), lostNext: t("setup.hold_still_to_recover"),
+        dist: t("setup.distance_about_150_cm"), height: t("setup.height_minimum_120_cm"),
+        scanned: t("setup.scan_finished"), overall: (quality) => t("setup.scan_summary", { quality }), quality: { good: t("setup.quality_good"), fair: t("setup.quality_fair"), poor: t("setup.quality_poor"), unknown: t("setup.quality_unknown") },
+        saving: t("setup.saving_map"), saved: t("setup.map_saved"), savedNext: t("setup.calibrate_in_dashboard"),
+        unconfirmed: t("setup.confirming_save"), unconfirmedNext: t("setup.wait"),
+        unknown: t("setup.save_could_not_be_confirmed"), unknownNext: t("setup.retry_if_tracking_does_not_start"),
+        saveFailed: t("setup.map_save_failed"), again: t("setup.retry_setup"),
+        cancelled: t("setup.map_absent"), cancelledPending: t("setup.checking_previous_map"), cancelledKept: t("setup.map_unchanged"),
+        fail: {
+          host: (tracker) => t("common.connection_lost", { tracker }), hub: t("setup.hub_stopped_setup"), dongle: t("setup.dongle_removed_stopped_setup"),
+          data: t("setup.dongle_fault_stopped_setup"), noPose: t("setup.tracker_did_not_track"),
+          timeout: t("setup.setup_timed_out"), lost: t("setup.tracking_did_not_recover"),
+          quality: t("setup.not_enough_scan"),
+          qualityMissing: t("setup.quality_not_confirmed"),
         },
-        failed: "Couldn't calibrate",
-        reason: {
-          NoMotion: "Slowly draw a figure eight", Small: "Draw a bigger figure eight", Uncorrelated: "Keep the tracker and controller together while you move them",
-          ScaleOutOfRange: "Keep the tracker and controller together while you move them", GripSlipped: "Hold the tracker and controller so they don't shift",
-          AxisMismatch: "Try again", AxisConflict: "Try again. If it fails again, report the problem.",
-          SpaceChanged: "Try again without changing the play area", SpaceUnavailable: "Restart SteamVR",
+        failNext: {
+          host: t("setup.retry_setup"), hub: t("common.quit_hub_and_restart"), dongle: t("common.connect_dongle_and_restart"),
+          data: t("common.restart_openut"), noPose: t("setup.point_camera_and_retry"), timeout: t("setup.retry_setup"), lost: t("setup.retry_setup"),
+          quality: t("setup.retry_setup"), qualityMissing: t("setup.retry_setup"),
         },
-        otherReason: "Slowly draw a figure eight again", saveFailed: "Couldn't save the result",
-        saveAction: (prev) => (prev ? "The previous result is in use. Check your free disk space, then save again." : "Check your free disk space, then save again"),
-        saveAgain: "Save again",
+        cancel: t("setup.cancel"), close: t("common.close"), retry: t("common.retry"),
+        noTracker: { title: t("setup.no_tracker_connected"), body: t("setup.retry_after_tracker_power"), ok: t("common.close") },
+        adopted: { title: t("common.connected_before_start"), body: t("setup.restart_tracker_and_retry"), ok: t("common.close") },
+      },
+      exit: {
+        title: t("dialogs.trackers_are_on"), cancel: t("dialogs.cancel"), restart: t("dialogs.restart"), off: t("dialogs.power_off_and_quit"),
+        quitTitle: t("dialogs.quit_question"), quit: t("common.quit"), offing: t("common.powering_off"),
+        failed: (n) => ({ title: t(n === 1 ? "dialogs.power_off_failed_one" : "dialogs.power_off_failed_many", { count: n }), body: t("common.use_power_button"), ok: t("common.quit") }),
+      },
+      rel: {
+        strip: t("main_window.new_version"), check: t("settings.check_for_updates"), newer: t("settings.new_version"), update: t("settings.update_and_restart"),
+        page: t("settings.open_download_page"), cancel: t("common.stop"), preparing: t("settings.preparing_update"), restarting: t("settings.restarting"),
+        beta: { name: t("settings.receive_beta"), desc: t("settings.beta_description"),
+                stay: t("settings.beta_waiting"), stable: t("settings.open_stable_page") },
+        why: { steamvr: t("common.quit_steamvr_and_press_again"), notInstalled: t("settings.install_from_download_page"),
+               clock: t("settings.adjust_clock_and_press_again") },
+        fail: { verify: t("settings.download_invalid"), place: t("settings.update_failed") },
+        vr: {
+          openut: t("settings.openut_driver"), registered: t("settings.driver_registered"), unregistered: t("settings.driver_not_registered"), noVr: t("common.steamvr_not_found"), checking: t("common.checking"),
+          register: t("settings.register"), unregister: t("settings.unregister"), hub: t("settings.hub_driver"), enabled: t("settings.hub_driver_enabled"), disabled: t("settings.hub_driver_disabled"), none: t("settings.hub_driver_absent"),
+          disable: t("common.disable"), restore: t("settings.enable"), howto: t("common.open_steps"),
+          restartVr: t("settings.driver_changes_after_restart"), quitVr: t("common.quit_steamvr_and_press_again"),
+          regFailed: t("settings.register_failed"),
+          hubErr: { record: t("common.hub_driver_not_switched"), write: t("common.steamvr_settings_not_written") },
+        },
+        hubAsk: { title: t("dialogs.hub_driver_is_on"), ok: t("common.disable"), later: t("dialogs.not_now"), never: t("dialogs.never_ask"),
+                  body: t("dialogs.hub_driver_explained") },
+        report: {
+          file: t("settings.report_file"), make: t("settings.create_report"), send: t("settings.send_report"), sendButton: t("settings.open_github"), making: t("settings.creating_report"),
+          done: t("settings.report_created"), failed: t("settings.report_failed"),
+          notOpened: t("settings.report_folder_failed"),
+        },
       },
     },
-    "zh-Hans": {
-      label: (d) => (!d.tail ? (d.host ? "带星标的追踪器" : "追踪器") : (d.hub ? `追踪器${N}${d.hub}` : "追踪器") + `（…${d.tail}）`),
-      battery: (t, p, more) => ({ headline: `${t}电量不足（剩余${N}${p}%）${more ? `（另有${N}${more}${N}个）` : ""}`, action: "请充电" }),
-      words: {
-        back: "返回", settings: "设置",
-        set: {
-          title: "设置", close: "关闭", nav: { general: "常规", steamvr: "SteamVR", report: "报告问题", about: "关于" },
-          language: "语言", languageAuto: "自动（Windows 显示语言）", languageFailed: "无法加载字体，因此未能更改语言",
-          autostart: "Windows 启动时启动 OpenUT", notifyVr: "在 VR 中显示通知", notifyDesktop: "在桌面上显示通知",
-          freq: "电源频率", freqs: [`50${N}Hz`, `60${N}Hz`], estimate: "丢失追踪时估算追踪器位置", on: "开", off: "关",
-          docs: { name: "帮助", button: "在 GitHub 上打开" }, license: { name: "许可证", button: "打开文件夹" },
-          freqPending: "重新打开追踪器电源后生效", saveFailed: "无法保存设置",
-        },
-        exit: {
-          title: "追踪器的电源仍处于打开状态", cancel: "取消", restart: "重启 OpenUT", off: "关闭电源并退出", quitTitle: "要退出 OpenUT 吗？", quit: "退出",
-          offing: "正在关闭追踪器的电源", failed: (n) => ({ title: `无法关闭${N}${n}${N}个追踪器的电源`, body: "请使用追踪器的电源按钮关闭", ok: "退出" }),
-        },
-        rel: { update: "更新并重启", page: "打开下载页面", newer: "新版本", check: "检查新版本",
-          vr: { openut: "OpenUT 驱动程序", registered: "已注册", unregistered: "未注册", noVr: "找不到 SteamVR", checking: "正在检查", register: "注册", unregister: "取消注册",
-                regFailed: "无法注册", hub: "VIVE Hub 驱动程序", enabled: "已启用", disabled: "已禁用", none: "无", disable: "禁用", restore: "启用", howto: "打开指南" },
-          beta: { stable: "打开稳定版页面" },
-          report: { file: "报告文件", make: "创建", send: "报告", sendButton: "在 GitHub 上打开" } },
+    calib: {
+      hold: t("calibration.hold_together"),
+      steps: { hold: t("calibration.hold_step"), eight: t("calibration.figure_step") },
+      start: t("calibration.start"), finish: t("common.done"), again: t("common.retry"), back: t("common.back"), stop: t("common.stop"),
+      left: (seconds) => t("calibration.remaining", { seconds }), needed: t("calibration.needed"), recal: t("calibration.recalibration_needed"), retry: t("calibration.retrying"),
+      calibrated: { headline: t("calibration.calibrated"), action: t("calibration.retry_if_offset") },
+      collecting: { headline: t("calibration.running"), move: t("calibration.move_figure_eight"), Apart: t("calibration.keep_together"), Small: t("calibration.move_larger") },
+      saving: t("calibration.wait"),
+      completed: {
+        ready: t("calibration.ready"), readyAction: t("calibration.check_position"), headline: t("calibration.completed"),
+        waitAction: t("calibration.show_outlined_cameras"),
+        faultAction: t("calibration.check_outlined_tracker"),
       },
-      calib: {
-        hold: "用一只手同时握住一个追踪器和控制器", steps: { hold: "用一只手同时握住", eight: "画 8 字" },
-        start: "开始校准", finish: "完成", again: "重新校准", back: "返回", stop: "停止", left: (s) => `剩余${N}${s}${N}秒`,
-        needed: "需要校准", recal: "需要重新校准", retry: "重新校准", calibrated: { headline: "已校准", action: "如果位置有偏差，请重新校准" },
-        collecting: { headline: "正在校准", move: "请慢慢画 8 字", Apart: "请将追踪器和控制器贴在一起移动", Small: "请把 8 字画得更大" }, saving: "请稍候",
-        completed: { ready: "准备就绪", readyAction: "请关闭主面板，检查追踪器的位置", headline: "校准完成",
-          waitAction: "请将带框的追踪器举到胸前，摄像头朝外", faultAction: "请在主窗口中查看带框追踪器的提示" },
-        failed: "无法校准", reason: { GripSlipped: "请握稳追踪器和控制器，不要让它们错位", AxisConflict: "请重试。如果再次失败，请报告问题。", SpaceChanged: "请不要更改游玩区，然后重试" },
-        otherReason: "请重试，慢慢画 8 字", saveFailed: "无法保存结果",
-        saveAction: (prev) => (prev ? "正在使用之前的结果。" : "") + "请检查可用空间，然后重新保存" + (prev ? "。" : ""), saveAgain: "重新保存",
+      failed: t("calibration.failed"),
+      reason: {
+        NoMotion: t("calibration.move_figure_eight"), Small: t("calibration.move_larger"), Uncorrelated: t("calibration.keep_together"),
+        ScaleOutOfRange: t("calibration.keep_together"), GripSlipped: t("calibration.grip_slipped"),
+        AxisMismatch: t("calibration.retry_again"), AxisConflict: t("calibration.retry_and_report"),
+        SpaceChanged: t("calibration.keep_play_area"), SpaceUnavailable: t("calibration.restart_steamvr"),
       },
+      otherReason: t("calibration.retry_slowly"), saveFailed: t("calibration.save_failed"),
+      saveAction: (prev) => (prev ? t("calibration.save_again_using_previous") : t("calibration.save_again")),
+      saveAgain: t("calibration.retry_save"),
     },
+  });
+  // Drafts to check the layout with, until #1190 writes the real texts.
+  const draft = {
     "zh-Hant": {
       label: (d) => (!d.tail ? (d.host ? "有星形標記的追蹤器" : "追蹤器") : (d.hub ? `追蹤器${N}${d.hub}` : "追蹤器") + `（…${d.tail}）`),
       battery: (t, p, more) => ({ headline: `${t}電量偏低（剩餘${N}${p}%）${more ? `（另有${N}${more}${N}個）` : ""}`, action: "請充電" }),
@@ -297,7 +273,8 @@
         saveAction: (prev) => (prev ? "이전 결과를 사용하고 있습니다. " : "") + "여유 공간을 확인한 후 다시 저장하세요" + (prev ? "." : ""), saveAgain: "다시 저장",
       },
     },
-  }[lang];
+  };
+  const T = texts ? catalog() : draft[lang];
 
   window.OpenUTL10n = T; // for l10n-fit.js
 
@@ -316,7 +293,7 @@
     X.battery = T.battery;
     if (T.tracking) X.tracking = T.tracking;
     if (T.cardWord) X.cardWord = (d) => T.cardWord[word(d)] || word(d);
-    for (const k of ["hubLine", "clientWifi", "rowHint", "notice", "standby", "recalib"]) if (T[k]) X[k] = T[k];
+    for (const k of ["hubLine", "clientWifi", "rowHint", "notice", "standby", "recalib", "rowName"]) if (T[k]) X[k] = T[k];
     for (const k of ["health", "advice"]) merge(X[k], T[k]);
   }
   if (C) merge(C.words, T.calib);

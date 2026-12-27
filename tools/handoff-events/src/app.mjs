@@ -145,17 +145,21 @@ const CACHE = { ttlMs: 3600_000, cacheScope: 'public' };
 
 /**
  * @param {object} deps
- * @param {{get(key: string): Promise<any>, put(key: string, value: any): Promise<void>,
+ * @param {{get(key: string): Promise<any>,
+ *   put(key: string | Record<string, any>, value?: any): Promise<void>,
  *   delete(key: string): Promise<any>, list(options: {prefix: string}): Promise<Map<string, any>>}} deps.store
  * @param {typeof fetch} deps.fetch
  * @param {() => number} deps.now
  * @param {(timeMs: number) => Promise<void>} [deps.schedule] asks for flushAll() at that time
  * @param {(ms: number) => Promise<void>} [deps.sleep]
  * @param {typeof DEFAULT_CONFIG} [deps.config]
+ * @param {string} [deps.versionId] Cloudflare's Worker version ID, if available
  */
 export function createApp(deps) {
   const { store } = deps;
   const config = deps.config ?? DEFAULT_CONFIG;
+  const cooldownSec = config.cooldownMs / 1000;
+  const version = typeof deps.versionId === 'string' ? deps.versionId.slice(0, 8) || null : null;
   const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   let jwks = null;
 
@@ -225,18 +229,20 @@ export function createApp(deps) {
   //                   eventId and keys of earlier versions are not read).
   //                   outbox: {eventId, keys, body}, the event it is being
   //                   sent, stored before the first send and kept until it is
-  //                   known to have arrived (removed after its reports are
+  //                   known to have arrived (removed as its reports are
   //                   marked in pending); every send of it is the same.
   //   pending:<role>  the reports waiting for the role, oldest first:
   //                   [{number, kind, title, url, at, sentTo?: [subscription id]}].
-  //                   A report leaves when every subscriber of the role has it.
+  //                   A report leaves when every subscriber of the role has it;
+  //                   an empty queue can be stored as [].
   //   last:<role>     when the role last received an event (for the status)
   //   open:<role>     {until} after a writer opened the role (D-115): until
   //                   then, a new subscription of the role is taken; the first
   //                   one removes it. Refreshes need no opening.
   //   sending:<role>  {id, at, until} while an event for the role is being sent;
   //                   the timer is set to until, in case the send never comes
-  //                   back. Only the send that holds it records its answers.
+  //                   back. Only the send that holds it records its answers;
+  //                   a completed send clears it to null.
   //   deliveries      the times of the deliveries in the last hour, including
   //                   those being sent (they are reserved before sending)
   //   log, mcplog     what happened, newest first
@@ -268,9 +274,15 @@ export function createApp(deps) {
     else await store.delete(`pending:${role}`);
   }
 
+  async function logWith(notes, at) {
+    const stamp = new Date(at).toISOString();
+    const previous = (await store.get('log')) ?? [];
+    return [...notes.toReversed().map((text) => `${stamp} ${text}`), ...previous].slice(0, 60);
+  }
+
+  // All writers of this log hold the lock, including the delivery commit.
   async function note(text) {
-    const lines = [`${new Date(deps.now()).toISOString()} ${text}`, ...((await store.get('log')) ?? [])];
-    await store.put('log', lines.slice(0, 60));
+    await store.put('log', await logWith([text], deps.now()));
   }
 
   // What MCP clients asked, newest first: the method names, the protocol
@@ -397,7 +409,7 @@ export function createApp(deps) {
         if (sub.retry && sub.retry.at > now) waiting = 'retry-wait';
         continue;
       }
-      due.push({ sub, items: own });
+      due.push({ sub, items: own, lastAt: sub.lastAt ?? null });
     }
     if (due.length === 0) return waiting;
     const recent = await deliveriesInLastHour();
@@ -418,7 +430,7 @@ export function createApp(deps) {
     // comes at the end of the lease and sends the outboxes again, unchanged.
     // (The reserved deliveries are not given back; they leave with the hour.)
     await reschedule();
-    return { role, at: now, lease, targets };
+    return { role, at: now, lease, targets, cooldownSec, version };
   }
 
   /** Sends one subscriber its event. A time-out, 408, 429 and 5xx are tried again (3 attempts). */
@@ -438,15 +450,14 @@ export function createApp(deps) {
     return 'failed';
   }
 
-  /** Gives back reserved deliveries (made at the time at) that did not happen. */
-  async function giveBack(at, count) {
-    if (count === 0) return;
+  /** Computes the hourly reservations after giving back the sends that did not arrive. */
+  async function deliveriesAfterSend(at, count) {
     const times = (await store.get('deliveries')) ?? [];
     for (let k = 0; k < count; k++) {
       const n = times.indexOf(at);
       if (n >= 0) times.splice(n, 1);
     }
-    await store.put('deliveries', times);
+    return times;
   }
 
   /**
@@ -464,50 +475,50 @@ export function createApp(deps) {
    * has answered a newer request, so it keeps its state (and its outbox) and
    * gets the event again at its next turn.
    *
-   * The writes are ordered so that a stop between any two of them never
-   * sends a report that arrived again under another event id: the reports
-   * are marked as received first, and a subscriber forgets its outbox (and
-   * starts its cool-down) last. A stop before the marks leaves the outbox,
-   * which is sent again unchanged; a stop after them leaves an outbox none of
-   * whose reports is needed, which is never sent and is replaced by the next
-   * event (eventFor). Such a stop may let the next event come before the end
-   * of the cool-down, or send an event twice under its own id (D-112).
+   * One atomic storage write marks the reports as received, clears the outbox
+   * and lease, starts the cool-down, and records the public result. If the
+   * instance stops before that write, the next send can only retry the saved
+   * outbox under the same event id. A 410 deletes the gone subscription first;
+   * its reports still wait for another subscriber if no one else gets them.
    */
   async function commit(plan, outcomes) {
     const { role, at } = plan;
     const now = deps.now();
-    await giveBack(at, outcomes.filter((o) => o !== 'delivered').length);
+    const deliveries = await deliveriesAfterSend(at, outcomes.filter((o) => o !== 'delivered').length);
     if ((await store.get(`sending:${role}`))?.id !== plan.lease) {
-      await note(
+      const log = await logWith([
         `${role}: a send that lost its lease came back (${outcomes.join(', ')}); not applied, the later send records it`,
-      );
+      ], now);
+      await store.put({ deliveries, log });
       return 'superseded';
     }
-    await store.delete(`sending:${role}`);
 
+    const entries = { deliveries, [`sending:${role}`]: null };
+    const notes = [];
     const reached = new Map(); // subscription id -> {eventId, keys} of the event it got
-    for (const [n, { sub, event }] of plan.targets.entries()) {
+    for (const [n, { sub, event, lastAt }] of plan.targets.entries()) {
       const outcome = outcomes[n];
       const id8 = sub.id.slice(0, 8);
       const what = numbers(event.keys);
       if (outcome === 'delivered') {
         reached.set(sub.id, { eventId: event.eventId, keys: new Set(event.keys) });
-        await note(`${role}: delivered ${what} to ${id8}`);
+        const previous = lastAt === null ? 'none' : new Date(lastAt).toISOString();
+        notes.push(`${role}: delivered ${what} to ${id8}; lastAt=${previous} cooldownSec=${plan.cooldownSec} version=${plan.version}`);
         continue;
       }
       const current = await store.get(`sub:${sub.id}`);
       if (!current || current.rev !== sub.rev) {
-        await note(`${role}: ${outcome} for ${what} to ${id8}, which changed while sending; not applied`);
+        notes.push(`${role}: ${outcome} for ${what} to ${id8}, which changed while sending; not applied`);
         continue;
       }
       if (outcome === 'gone') {
         await store.delete(`sub:${sub.id}`);
-        await note(`${role}: delivery failed for ${what}; ${id8} is gone`);
+        notes.push(`${role}: delivery failed for ${what}; ${id8} is gone`);
       } else {
         const failures = (current.retry?.failures ?? 0) + 1;
         const retryAt = now + Math.min(config.retryMs * 2 ** (failures - 1), config.maxRetryMs);
-        await store.put(`sub:${sub.id}`, { ...current, retry: { at: retryAt, failures } });
-        await note(`${role}: delivery failed for ${what} to ${id8}; retry at ${new Date(retryAt).toISOString()}`);
+        entries[`sub:${sub.id}`] = { ...current, retry: { at: retryAt, failures } };
+        notes.push(`${role}: delivery failed for ${what} to ${id8}; retry at ${new Date(retryAt).toISOString()}`);
       }
     }
 
@@ -519,17 +530,19 @@ export function createApp(deps) {
       return sentTo.size > 0 ? { ...item, sentTo: [...sentTo] } : publicItem(item);
     });
     // Without a subscriber, everything waits for one.
-    await savePending(role, subs.length === 0 ? items : items.filter((i) => !subs.every((s) => has(i, s))));
-    if (reached.size > 0) await store.put(`last:${role}`, at);
+    entries[`pending:${role}`] = subs.length === 0 ? items : items.filter((i) => !subs.every((s) => has(i, s)));
+    if (reached.size > 0) entries[`last:${role}`] = at;
 
-    // Last: a subscriber that got its event forgets it and starts its cool-down.
+    // A subscriber that got its event forgets it and starts its cool-down.
     for (const [id, { eventId }] of reached) {
       const current = await store.get(`sub:${id}`);
       if (!current) continue;
       const { retry: _done, outbox, ...kept } = current;
       if (outbox && outbox.eventId !== eventId) kept.outbox = outbox;
-      await store.put(`sub:${id}`, { ...kept, lastAt: at });
+      entries[`sub:${id}`] = { ...kept, lastAt: at };
     }
+    entries.log = await logWith(notes, now);
+    await store.put(entries);
     return reached.size > 0 ? 'delivered' : 'failed';
   }
 
@@ -539,6 +552,13 @@ export function createApp(deps) {
     if (typeof plan === 'string') return plan;
     const outcomes = await Promise.all(plan.targets.map((t) => sendTo(t).catch(() => 'failed')));
     return locked(() => commit(plan, outcomes));
+  }
+
+  /** A role cannot send while it holds a live lease or the hourly limit is full. */
+  function afterRoleLimits(at, lease, recent, now) {
+    if (lease && lease.until > now) at = Math.max(at, lease.until);
+    if (recent.length >= config.maxDeliveriesPerHour) at = Math.max(at, Math.min(...recent) + 3600_000);
+    return at;
   }
 
   /** The time at which something that is waiting can be sent, or null. */
@@ -557,9 +577,7 @@ export function createApp(deps) {
       if (at === null) continue; // nobody to send to: sent when somebody subscribes
       // While another call sends for the role, that call schedules what is left.
       const lease = await store.get(`sending:${role}`);
-      if (lease && lease.until > now) at = Math.max(at, lease.until);
-      if (recent.length >= config.maxDeliveriesPerHour) at = Math.max(at, Math.min(...recent) + 3600_000);
-      at = Math.max(at, now + 1000);
+      at = Math.max(afterRoleLimits(at, lease, recent, now), now + 1000);
       next = next === null ? at : Math.min(next, at);
     }
     return next;
@@ -628,9 +646,12 @@ export function createApp(deps) {
   const serverInfo = { name: 'openut-handoff-events', title: 'OpenUT hand-off events', version: '1.0.0' };
   const capabilities = { tools: { listChanged: false }, events: {} };
 
-  async function status() {
+  const status = () => locked(readStatus);
+
+  async function readStatus() {
     const subs = await subscriptions();
     const now = deps.now();
+    const recent = await deliveriesInLastHour();
     const roles = {};
     for (const role of ROLES) {
       const own = subs.filter((s) => s.role === role);
@@ -648,13 +669,16 @@ export function createApp(deps) {
         })),
         lastDelivery: (await store.get(`last:${role}`)) ?? null,
         retryAt: retries.length > 0 ? Math.min(...retries) : null,
+        dueAt: own.length > 0 ? Math.max(now, afterRoleLimits(Math.min(...own.map(dueAt)), lease, recent, now)) : null,
         sending: Boolean(lease && lease.until > now),
       };
     }
     return {
       repo: config.repo,
+      cooldownSec,
+      version,
       roles,
-      deliveriesLastHour: (await deliveriesInLastHour()).length,
+      deliveriesLastHour: recent.length,
       log: (await store.get('log')) ?? [],
       mcp: (await store.get('mcplog')) ?? [],
     };
@@ -720,9 +744,12 @@ export function createApp(deps) {
           await note(`${role}: refused new subscription ${id.slice(0, 8)} (closed)`);
           throw new RpcError(-32000, 'new subscriptions are closed', { reason: 'closed' });
         };
-        const stored = await store.get(`sub:${id}`);
-        const existing = live(stored) ? stored : null;
-        await closed(existing);
+        const existing = await locked(async () => {
+          const stored = await store.get(`sub:${id}`);
+          const current = live(stored) ? stored : null;
+          await closed(current);
+          return current;
+        });
         let expiresAt = deps.now() + config.defaultTtlMs;
         if (params.ttlMs === null) expiresAt = null;
         else if (typeof params.ttlMs === 'number' && params.ttlMs > 0) {
@@ -761,8 +788,10 @@ export function createApp(deps) {
           return { renewed: Boolean(current), replaced };
         });
         const instead = replaced.length > 0 ? ` (replaces ${replaced.join(', ')})` : '';
-        await note(`${role}: ${renewed ? 'refreshed' : 'subscribed'} ${id.slice(0, 8)}${instead}`);
-        await locked(reschedule); // what was waiting for a subscriber goes out soon
+        await locked(async () => {
+          await note(`${role}: ${renewed ? 'refreshed' : 'subscribed'} ${id.slice(0, 8)}${instead}`);
+          await reschedule(); // what was waiting for a subscriber goes out soon
+        });
         return {
           id,
           refreshBefore: expiresAt === null ? null : new Date(expiresAt).toISOString(),
@@ -773,8 +802,10 @@ export function createApp(deps) {
       case 'events/unsubscribe': {
         const { role, args, url } = subscribeArgs(params);
         const id = await subscriptionId(url, EVENT_NAME, args);
-        await locked(() => store.delete(`sub:${id}`));
-        await note(`${role}: unsubscribed ${id.slice(0, 8)}`);
+        await locked(async () => {
+          await store.delete(`sub:${id}`);
+          await note(`${role}: unsubscribed ${id.slice(0, 8)}`);
+        });
         return {};
       }
       default:
@@ -862,8 +893,10 @@ export function createApp(deps) {
       await store.put(`pending:${role}`, [...waiting, item]);
     });
     const outcome = await flush(role);
-    await note(`${role}: #${number} reported (${outcome})`);
-    await locked(reschedule);
+    await locked(async () => {
+      await note(`${role}: #${number} reported (${outcome})`);
+      await reschedule();
+    });
     return json({ ok: true, outcome });
   }
 
@@ -888,9 +921,11 @@ export function createApp(deps) {
       return json({ error: `role must be one of ${config.subscriptionRoles.join(', ')}` }, 400);
     }
     const until = deps.now() + config.openMs;
-    await locked(() => store.put(`open:${role}`, { until }));
     const at = new Date(until).toISOString();
-    await note(`${role}: open to a new subscription until ${at} (run ${String(claims.run_id ?? '-').slice(0, 20)})`);
+    await locked(async () => {
+      await store.put(`open:${role}`, { until });
+      await note(`${role}: open to a new subscription until ${at} (run ${String(claims.run_id ?? '-').slice(0, 20)})`);
+    });
     return json({ ok: true, role, openUntil: at });
   }
 
@@ -947,5 +982,5 @@ export function createApp(deps) {
     return new Response('not found\n', { status: 404 });
   }
 
-  return { handle, flush, flushAll, nextFlushAt, status };
+  return { handle, flush, flushAll, nextFlushAt: () => locked(nextFlushAt), status };
 }
