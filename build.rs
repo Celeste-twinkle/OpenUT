@@ -21,7 +21,7 @@ fn main() {
     println!("cargo:rustc-env=OPENUT_BUILD_COMMIT={}", info.commit);
     println!("cargo:rustc-env=OPENUT_BUILD_KIND={}", info.kind.label());
 
-    generate_text();
+    generate_assets();
 
     println!("cargo:rerun-if-changed=docs/design/ui/icons/openut.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
@@ -32,12 +32,16 @@ fn main() {
     }
 }
 
-/// Write the functions of `src/language.rs` and `src/text.rs`, or stop the build
-/// with every mistake in the wording files.
-fn generate_text() {
+/// Write the language, screen texts and voice lookup, or stop on invalid assets.
+fn generate_assets() {
+    use openut_text::voice;
+
     println!("cargo:rerun-if-changed={}", openut_text::TEXT_DIR);
+    println!("cargo:rerun-if-changed={}", voice::VOICE_DIR);
     let catalog = openut_text::Catalog::read_current(Path::new(openut_text::TEXT_DIR))
         .unwrap_or_else(|problems| fail(&format!("{}:\n{problems}", openut_text::TEXT_DIR)));
+    let voices = voice::check(Path::new(voice::VOICE_DIR), &catalog)
+        .unwrap_or_else(|problems| fail(&format!("{}:\n{problems}", voice::VOICE_DIR)));
     let generated = openut_text::generate(&catalog);
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo supplies the output directory"));
     for (name, source) in [
@@ -47,6 +51,11 @@ fn generate_text() {
         fs::write(out.join(name), source)
             .unwrap_or_else(|error| fail(&format!("could not write {name}: {error}")));
     }
+    openut_text::write_voice(&out, &catalog, &voices).unwrap_or_else(|error| {
+        fail(&format!(
+            "音声の取り込み用ファイルを書き込めませんでした（{error}）"
+        ))
+    });
 }
 
 fn fail(message: &str) -> ! {

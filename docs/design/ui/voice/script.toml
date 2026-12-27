@@ -1,0 +1,142 @@
+# セットアップの音声一覧（docs/design/setup-voice.md の 4 章と 5 章）。
+# 音声がそろった言語だけを ready に入れます。
+[_voice]
+ready = []
+
+[identify]
+when = "セットアップで使うトラッカーを選ぶとき"
+meaning = "ボタンを押すと既存のトラッカーマップが消えることを知らせ、緑に点滅しているトラッカーを 1 台持って電源ボタンを押すよう案内する"
+screen = ["setup.replace_existing_map", "setup.identify_tracker"]
+max_s = 10
+
+[hold_still]
+when = "使うトラッカーを選んだ直後"
+meaning = "トラッカーをコンピューターに向けて静止する"
+screen = ["setup.hold_tracker_still"]
+max_s = 4
+
+[center]
+when = "部屋の中心を決める前"
+meaning = "部屋の中心で、胸の高さに持ったトラッカーをコンピューターに向け、電源ボタンを押す"
+screen = ["setup.select_room_center", "setup.hold_at_chest"]
+max_s = 8
+
+[center_level]
+when = "中心を決めるとき、トラッカーが水平でない状態で電源ボタンを押した"
+meaning = "トラッカーを水平に持ち直し、電源ボタンをもう一度押す"
+screen = ["setup.hold_level"]
+max_s = 5
+
+[crouch]
+when = "低い位置のスキャンを始める前"
+meaning = "しゃがんで、トラッカーをコンピューターに向ける"
+screen = ["setup.crouch"]
+max_s = 3.7
+
+[scan_first]
+when = "最初のスキャンを始めるとき"
+meaning = "トラッカーを上、下、左、右に 2 回ずつ振り、音が鳴るたびに戻す"
+screen = ["setup.swing_tracker"]
+max_s = 7
+
+[scan_next]
+when = "次のエリアのスキャンを始めるとき"
+meaning = "トラッカーを上、下、左、右に振る"
+screen = ["setup.swing_tracker"]
+max_s = 2.5
+
+[swing_up]
+when = "スキャンが進まず、上向きが残っているとき"
+meaning = "音が鳴るまで、トラッカーをゆっくり上に振る"
+screen = ["setup.swing_tracker", "setup.move_slowly"]
+max_s = 3.5
+
+[swing_down]
+when = "スキャンが進まず、下向きが残っているとき"
+meaning = "音が鳴るまで、トラッカーをゆっくり下に振る"
+screen = ["setup.swing_tracker", "setup.move_slowly"]
+max_s = 3.5
+
+[swing_left]
+when = "スキャンが進まず、左向きが残っているとき"
+meaning = "音が鳴るまで、トラッカーをゆっくり左に振る"
+screen = ["setup.swing_tracker", "setup.move_slowly"]
+max_s = 3.5
+
+[swing_right]
+when = "スキャンが進まず、右向きが残っているとき"
+meaning = "音が鳴るまで、トラッカーをゆっくり右に振る"
+screen = ["setup.swing_tracker", "setup.move_slowly"]
+max_s = 3.5
+
+[resume]
+when = "スキャンの途中で追跡が戻ったとき"
+meaning = "追跡が戻ったことを知らせ、見失う前の向きでスキャンを続ける"
+screen = []
+max_s = 5
+
+[turn_right]
+when = "次のエリアへ右に回るとき"
+meaning = "右へ 90 度向きを変える"
+screen = ["setup.turn_right"]
+max_s = 3.4
+
+[turn_left]
+when = "次のエリアへ左に回るとき"
+meaning = "左へ 90 度向きを変える"
+screen = ["setup.turn_right"]
+max_s = 3.4
+
+[turn_computer_left]
+when = "向きを変える途中で、コンピューターが左に来る向きを案内し直すとき"
+meaning = "コンピューターが左に来るように立つ"
+screen = []
+max_s = 4
+
+[turn_computer_behind]
+when = "向きを変える途中で、コンピューターが後ろに来る向きを案内し直すとき"
+meaning = "コンピューターが後ろに来るように立つ"
+screen = []
+max_s = 4
+
+[turn_computer_right]
+when = "向きを変える途中で、コンピューターが右に来る向きを案内し直すとき"
+meaning = "コンピューターが右に来るように立つ"
+screen = []
+max_s = 4
+
+[stand_up]
+when = "低い位置のスキャンが終わったとき"
+meaning = "立ち上がり、トラッカーをコンピューターに向ける"
+screen = ["setup.stand_up"]
+max_s = 4
+
+[scan_finished]
+when = "最後のエリアのスキャンが終わったとき"
+meaning = "スキャンの終了を知らせ、保存が終わるまで待つ"
+screen = ["setup.scan_finished", "setup.saving_map", "setup.wait"]
+max_s = 5
+
+[tracking_lost]
+when = "セットアップ中にトラッカーの位置を見失ったとき"
+meaning = "位置を見失ったことを知らせ、胸の高さでトラッカーをコンピューターに向けて静止する"
+screen = ["setup.tracking_lost", "setup.hold_still_to_recover"]
+max_s = 6
+
+[saved]
+when = "トラッカーマップの保存を確認したとき"
+meaning = "保存が終わったことを知らせ、SteamVR のダッシュボードで OpenUT を開いてキャリブレーションするよう案内する"
+screen = ["setup.map_saved", "setup.calibrate_in_dashboard"]
+max_s = 8
+
+[save_unknown]
+when = "トラッカーマップを保存できたか確認できなかったとき"
+meaning = "保存を確認できなかったことを知らせ、コンピューターの画面を見るよう案内する"
+screen = ["setup.save_could_not_be_confirmed"]
+max_s = 8
+
+[stopped]
+when = "セットアップを完了できずに停止したとき"
+meaning = "セットアップが完了しなかったことを知らせ、コンピューターの画面を見るよう案内する"
+screen = []
+max_s = 5

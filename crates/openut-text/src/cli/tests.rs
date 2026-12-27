@@ -62,6 +62,8 @@ impl Repository {
         }
         repository.write("languages.toml", LANGUAGES);
         repository.write("screen.toml", SCREEN);
+        repository.write_voice_manifest(false);
+        repository.write_page(&format!("{}/lock.toml", voice::VOICE_DIR), "");
         repository
     }
 
@@ -73,6 +75,32 @@ impl Repository {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    fn write_voice_manifest(&self, ready: bool) {
+        use std::fmt::Write as _;
+
+        let mut manifest = if ready {
+            "[_voice]\nready = [\"ja\"]\n".to_owned()
+        } else {
+            "[_voice]\nready = []\n".to_owned()
+        };
+        for line in voice::LINE_IDS {
+            let screen = if *line == "identify" {
+                "[\"screen.start\"]"
+            } else {
+                "[]"
+            };
+            write!(
+                manifest,
+                "\n[{line}]\nwhen = \"when\"\nmeaning = \"meaning\"\nscreen = {screen}\nmax_s = 1\n"
+            )
+            .unwrap();
+            if ready {
+                manifest.push_str("ja = \"試験用の文\"\n");
+            }
+        }
+        self.write_page(&format!("{}/script.toml", voice::VOICE_DIR), &manifest);
     }
 
     fn lock(&self) -> Option<String> {
@@ -89,6 +117,82 @@ impl Drop for Repository {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn unrecorded_voice_assets_fail_check_and_explicit_accept_changes_the_screen_record() {
+    let repository = Repository::new();
+    repository
+        .run("accept --language en screen.start screen.later screen.wait")
+        .unwrap();
+    repository.run("check").unwrap();
+    // With an empty ready list the generator has no WAV references or files.
+    let output = repository.0.join("out");
+    fs::create_dir(&output).unwrap();
+    let catalog = Catalog::read(&repository.0.join(TEXT_DIR)).unwrap();
+    let dir = repository.0.join(voice::VOICE_DIR);
+    crate::write_voice(&output, &catalog, &voice::check(&dir, &catalog).unwrap()).unwrap();
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+    assert!(
+        !fs::read_to_string(output.join("voice.rs"))
+            .unwrap()
+            .contains("include_bytes!")
+    );
+
+    repository.write_voice_manifest(true);
+    let language_dir = dir.join("ja");
+    fs::create_dir(&language_dir).unwrap();
+    let wav = test_pcm();
+    for line in voice::LINE_IDS {
+        fs::write(language_dir.join(format!("{line}.wav")), &wav).unwrap();
+    }
+    assert!(repository.run("check").unwrap_err().contains("ja"));
+    let reference_digest = "a".repeat(64);
+    let record = format!(
+        "voice record --language ja --model test-model --revision test-revision --reference {reference_digest}"
+    );
+    repository.run(&record).unwrap();
+    repository.run("check").unwrap();
+
+    // Compile sees the validated bytes and the duration from the sample frames.
+    crate::write_voice(&output, &catalog, &voice::check(&dir, &catalog).unwrap()).unwrap();
+    let generated = fs::read_to_string(output.join("voice.rs")).unwrap();
+    assert!(generated.contains("include_bytes!(\"voice-ja-identify.wav\"), duration_ms: 25"));
+    assert_eq!(fs::read(output.join("voice-ja-identify.wav")).unwrap(), wav);
+
+    let lock = dir.join("lock.toml");
+    let before = fs::read(&lock).unwrap();
+    repository.write("screen.toml", &SCREEN.replace("始める", "開始"));
+    repository.run("accept --language en screen.start").unwrap();
+    assert!(repository.run("check").unwrap_err().contains("identify"));
+    assert!(repository.run("voice accept --language ja").is_err());
+    assert_eq!(fs::read(&lock).unwrap(), before);
+    repository
+        .run("voice accept --language ja identify")
+        .unwrap();
+    assert_ne!(fs::read(&lock).unwrap(), before);
+    repository.run("check").unwrap();
+}
+
+fn test_pcm() -> Vec<u8> {
+    // 600 frames of low-amplitude synthetic PCM: 25 ms at 24 kHz, no audio file in the repo.
+    let bytes = 1200_u32;
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + bytes).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(1_u16.to_le_bytes());
+    wav.extend(24_000_u32.to_le_bytes());
+    wav.extend(48_000_u32.to_le_bytes());
+    wav.extend(2_u16.to_le_bytes());
+    wav.extend(16_u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(bytes.to_le_bytes());
+    for _ in 0..600 {
+        wav.extend(1000_i16.to_le_bytes());
+    }
+    wav
 }
 
 #[test]

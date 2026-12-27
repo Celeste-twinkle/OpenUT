@@ -16,10 +16,13 @@ mod lock;
 mod problem;
 mod table;
 mod usage;
+pub mod voice;
+mod voice_codegen;
 
 pub use catalog::{Catalog, Item, Language, TextFile};
 pub use generate::{Generated, generate};
 pub use problem::{Problem, Problems};
+pub use voice_codegen::write_voice;
 
 /// Where the wording files are, from the root of the repository.
 pub const TEXT_DIR: &str = "docs/design/ui/text";
