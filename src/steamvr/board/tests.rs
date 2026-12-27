@@ -1903,3 +1903,33 @@ fn moved_buttons_still_act_only_on_primary_button_down() {
         assert_eq!(press_at_ms(&mut board, 5, 1150.0), Some(expected));
     }
 }
+
+#[test]
+fn new_language_repaints_the_existing_dashboard_in_one_connection_epoch() {
+    use crate::config::UiLanguage;
+
+    let mut vr = MockOverlay::default();
+    let mut board = BoardOverlay::default();
+    let state = connected(27);
+    let view = view(CalibrationStatus::Needed);
+    let released = [Language::Ja, Language::En];
+    board.set_language(UiLanguage::Auto.resolve(["ja-JP"], &released));
+    vr.show(&mut board, state, view);
+    let initial = model::screen(board.language(), view);
+    let before = vr.attempts.len();
+    let before_frames = vr.frames.len();
+
+    board.set_language(UiLanguage::Manual(Language::En).resolve(["ja-JP"], &released));
+    vr.tick(&mut board, state, view).unwrap();
+    assert_ne!(
+        model::screen(board.language(), view).headline,
+        initial.headline
+    );
+    assert!(vr.frames.len() > before_frames);
+    assert_eq!(board.handles, Some(HANDLES));
+    assert_eq!(board.epoch, Some(27));
+    assert!(matches!(
+        &vr.attempts[before..],
+        [(27, OverlayCommand::SetTextureImage { handle, .. })] if *handle == HANDLES.dashboard
+    ));
+}

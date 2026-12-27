@@ -6,6 +6,7 @@ use openut::config::ReleaseSettings;
 use openut::language::Language;
 use openut::steamvr_settings::{HubDriverError, HubDriverState};
 use openut::text::{common, main_window, settings};
+use openut::update::ReleaseNotes;
 
 #[cfg(any(windows, test))]
 pub(crate) const ISSUE_URL: &str =
@@ -110,7 +111,7 @@ const fn hub_error(language: Language, error: HubDriverError) -> Inline {
 pub(crate) struct AvailableRelease {
     pub(crate) version: String,
     pub(crate) page_url: String,
-    pub(crate) notes: Option<String>,
+    pub(crate) notes: Option<ReleaseNotes>,
     pub(crate) installable: bool,
 }
 
@@ -752,10 +753,10 @@ mod tests {
     fn displayed_release_uses_the_install_target_in_every_active_phase() {
         let mut target = latest();
         target.version = "1.1.0-beta.1".to_owned();
-        target.notes = Some("beta notes".to_owned());
+        target.notes = Some(ReleaseNotes::from_body("beta notes"));
         let mut available = latest();
         available.version = "1.0.1".to_owned();
-        available.notes = Some("stable notes".to_owned());
+        available.notes = Some(ReleaseNotes::from_body("stable notes"));
         for phase in [
             InstallPhase::Idle,
             InstallPhase::Downloading {
@@ -893,7 +894,7 @@ mod tests {
         AvailableRelease {
             version: "0.1.0-beta.2".to_owned(),
             page_url: "https://github.com/Rytaryu/OpenUT/releases/tag/v0.1.0-beta.2".to_owned(),
-            notes: Some("直したこと\n- 架空の修正".to_owned()),
+            notes: Some(ReleaseNotes::from_body("直したこと\n- 架空の修正")),
             installable: true,
         }
     }
@@ -1303,7 +1304,13 @@ mod replay_tests {
                     );
                     let displayed = state.displayed_release().unwrap();
                     assert_eq!(displayed.version, "1.1.0-beta.1");
-                    assert_eq!(displayed.notes.as_deref(), Some("beta notes"));
+                    assert_eq!(
+                        displayed
+                            .notes
+                            .as_ref()
+                            .map(|notes| notes.for_language(Language::Ja)),
+                        Some("beta notes")
+                    );
                     if event == "check-stable" {
                         assert_eq!(
                             state.install_phase,

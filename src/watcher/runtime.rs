@@ -70,7 +70,11 @@ fn run_watch(
         check_output_paths(&paths, toast_icons.as_deref(), input, desktop.is_some())?;
     }
     let mut log = AppLog::new(paths.app_log_dir.clone(), wall_time());
-    log.startup(wall_time());
+    let startup_at = wall_time();
+    log.startup(startup_at);
+    if desktop.is_some() {
+        log.write(startup_at, &crate::language::display_language().log_line());
+    }
     if let Some(warning) = warning {
         log.write(wall_time(), warning.message());
     }

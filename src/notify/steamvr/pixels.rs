@@ -44,7 +44,7 @@ pub(super) struct Image {
     pub(super) rgba: Vec<u8>,
 }
 
-pub(super) struct NoticeFont {
+pub(crate) struct NoticeFont {
     pub(super) language: Language,
     full: RasterSize,
     half: RasterSize,

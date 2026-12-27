@@ -35,7 +35,7 @@ const FAULT: [u8; 3] = [0xff, 0x72, 0x66];
 
 type Point = (f32, f32);
 
-pub(super) struct DashboardFont {
+pub(crate) struct DashboardFont {
     regular: Font,
     bold: Option<Font>,
 }

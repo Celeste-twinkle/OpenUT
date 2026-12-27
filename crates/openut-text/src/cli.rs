@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::TEXT_DIR;
 use crate::catalog::{Catalog, LOCK, SOURCE};
+use crate::guide;
 use crate::table::table;
 use crate::usage::unused;
 
@@ -15,7 +16,9 @@ pub const USAGE: &str = "\
   cargo run -p openut-text -- table --language <言語> [--blind]
       訳の一覧を出します。--blind を付けると、番号、場所、訳文だけを出します
   cargo run -p openut-text -- accept --language <言語> <ファイル>.<項目>...
-      訳が、いまの日本語に合っていることを記録します";
+      訳が、いまの日本語に合っていることを記録します
+  cargo run -p openut-text -- guide
+      もとの日本語が変わったページを一覧に出します";
 
 /// Run one command on the repository at `root` and return what to print.
 pub fn run(args: &[String], root: &Path) -> Result<String, String> {
@@ -32,6 +35,9 @@ pub fn run(args: &[String], root: &Path) -> Result<String, String> {
             table(&catalog, language, true)
         }
         ["accept", "--language", language, items @ ..] => accept(&dir, language, items),
+        ["guide"] => {
+            guide::report(root).map_err(|error| format!("ガイドを読めませんでした（{error}）"))
+        }
         _ => Err(USAGE.to_owned()),
     }
 }

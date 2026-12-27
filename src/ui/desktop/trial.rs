@@ -48,6 +48,8 @@ fn run_inner(
     let desktop_launch = openut::autostart::DesktopLaunch::from_autostart(options.autostart);
     let launch = openut::restart::Launch::capture();
     let settings_path = options.config_path.clone();
+    let config = openut::paths::AppPaths::resolve(settings_path.as_deref(), None).config;
+    let initial_fonts = super::display_language::start(config.as_deref())?;
     let features = openut::run::enabled_features(&options);
     let setup_enabled = features.contains(openut_command::Operation::Setup);
     let audio = setup_enabled.then(SetupAudio::new);
@@ -97,14 +99,17 @@ fn run_inner(
             refresh
         })),
         Some(Box::new(move || finished.finished())),
-        shell::TrialHooks {
-            action: Box::new(move |request, visibility| {
-                action_window
-                    .borrow_mut()
-                    .shell_request(request, visibility, &action_session)
-            }),
-            state: Box::new(move || state_window.borrow_mut().exit.state()),
-        },
+        (
+            shell::TrialHooks {
+                action: Box::new(move |request, visibility| {
+                    action_window
+                        .borrow_mut()
+                        .shell_request(request, visibility, &action_session)
+                }),
+                state: Box::new(move || state_window.borrow_mut().exit.state()),
+            },
+            initial_fonts,
+        ),
         Some(instance),
     );
     *state = result.state;

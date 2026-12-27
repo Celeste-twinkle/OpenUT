@@ -16,6 +16,8 @@ pub(crate) enum SettingsPage {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SettingRow {
+    #[cfg(windows)]
+    Language,
     Startup,
     SteamVrNotification,
     DesktopNotification,
@@ -95,6 +97,8 @@ pub(crate) struct SettingsState {
     pub(crate) page: SettingsPage,
     pub(crate) estimate_mode: openut::config::EstimateMode,
     pub(crate) save_error: Option<SettingRow>,
+    pub(crate) language_font_failed: bool,
+    pub(crate) language_menu: Option<usize>,
     pub(crate) license_error: Option<OpenError>,
     pub(crate) release: crate::ui::release::ReleaseState,
 }
@@ -105,6 +109,8 @@ impl Default for SettingsState {
             page: SettingsPage::default(),
             estimate_mode: openut::config::EstimateSettings::default().mode,
             save_error: None,
+            language_font_failed: false,
+            language_menu: None,
             license_error: None,
             release: crate::ui::release::ReleaseState::default(),
         }
@@ -124,6 +130,7 @@ impl SettingsState {
     pub(crate) fn change_page(&mut self, page: SettingsPage) {
         if self.page != page {
             self.license_error = None;
+            self.language_menu = None;
             self.release.clear_feedback();
         }
         self.page = page;
@@ -131,6 +138,8 @@ impl SettingsState {
 
     pub(crate) fn closed(&mut self) {
         self.save_error = None;
+        self.language_font_failed = false;
+        self.language_menu = None;
         self.license_error = None;
         self.release.clear_feedback();
     }

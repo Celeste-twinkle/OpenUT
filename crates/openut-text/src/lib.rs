@@ -11,6 +11,7 @@ mod characters;
 pub mod cli;
 mod generate;
 mod glossary;
+mod guide;
 mod lock;
 mod problem;
 mod table;

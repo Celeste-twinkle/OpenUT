@@ -6,6 +6,8 @@ use std::time::Duration;
 use semver::Version;
 use serde_json::Value;
 
+use crate::language::Language;
+
 pub mod install;
 pub mod install_io;
 pub mod provenance;
@@ -38,8 +40,32 @@ pub struct ReleaseNotice {
     pub version: String,
     pub tag: String,
     pub page_url: String,
-    pub notes: Option<String>,
+    pub notes: Option<ReleaseNotes>,
     pub assets: Option<InstallAssets>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReleaseNotes {
+    legacy: String,
+    localized: [Option<String>; Language::ALL.len()],
+}
+
+impl ReleaseNotes {
+    /// Keep only the excerpts needed to display the notes in any language.
+    pub fn from_body(body: &str) -> Self {
+        Self {
+            legacy: release_notes(body),
+            localized: localized_notes(body).unwrap_or_default(),
+        }
+    }
+
+    /// Pick the notes at display time so an existing notice follows language changes.
+    pub fn for_language(&self, language: Language) -> &str {
+        [language, Language::En, Language::Ja]
+            .into_iter()
+            .find_map(|candidate| self.localized[candidate.index()].as_deref())
+            .unwrap_or(&self.legacy)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -155,7 +181,10 @@ pub fn select_release(
         })
         .unwrap_or(RELEASES_PAGE)
         .to_owned();
-    let notes = entry.get("body").and_then(Value::as_str).map(release_notes);
+    let notes = entry
+        .get("body")
+        .and_then(Value::as_str)
+        .map(ReleaseNotes::from_body);
     Ok(Some(ReleaseNotice {
         version: version.to_string(),
         tag: tag.to_owned(),
@@ -221,6 +250,46 @@ fn install_assets(version: &str, tag: &str, assets: Option<&Value>) -> Option<In
         provenance,
         digest,
     })
+}
+
+fn localized_notes(body: &str) -> Option<[Option<String>; Language::ALL.len()]> {
+    let mut excerpts = [const { None }; Language::ALL.len()];
+    let mut open = None;
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        let Some(tag) = line
+            .trim()
+            .strip_prefix("<!-- openut:changes ")
+            .and_then(|marker| marker.strip_suffix(" -->"))
+        else {
+            continue;
+        };
+        if tag == "end" {
+            let (language, start): (Option<Language>, usize) = open.take()?;
+            if let Some(language) = language {
+                let excerpt = &mut excerpts[language.index()];
+                let section = &body[start..line_start];
+                if excerpt.is_none() && !section.trim().is_empty() {
+                    let text = release_notes(section);
+                    if !text.trim().is_empty() {
+                        *excerpt = Some(text);
+                    }
+                }
+            }
+        } else {
+            if open.is_some() {
+                return None;
+            }
+            let language = Language::ALL
+                .into_iter()
+                .find(|language| language.tag() == tag);
+            open = Some((language, offset));
+        }
+    }
+    // A broken marker makes the whole body use the legacy excerpt.
+    open.is_none().then_some(excerpts)
 }
 
 fn release_notes(body: &str) -> String {

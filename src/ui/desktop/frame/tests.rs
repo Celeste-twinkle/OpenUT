@@ -161,6 +161,8 @@ fn settings_probe_leaves_no_unpainted_rows_below_the_custom_strip_at_both_dpis()
                                 ui,
                                 render::settings::SettingsView {
                                     language: Language::Ja,
+                                    selected_language: openut::config::UiLanguage::Auto,
+                                    released_languages: openut::language::released(),
                                     version: "synthetic",
                                     rows: &[],
                                     frequency: None,

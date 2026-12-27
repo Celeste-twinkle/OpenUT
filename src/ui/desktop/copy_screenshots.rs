@@ -139,6 +139,8 @@ fn capture_settings(
             ui,
             render::settings::SettingsView {
                 language: Language::Ja,
+                selected_language: openut::config::UiLanguage::Auto,
+                released_languages: openut::language::released(),
                 version: &version,
                 rows: &[],
                 frequency: None,
