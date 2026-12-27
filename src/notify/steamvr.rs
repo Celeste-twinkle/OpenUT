@@ -331,7 +331,7 @@ impl NoticeOverlay {
             if now.saturating_duration_since(visible.shown_at) >= self.show_for {
                 self.action = Action::Hide;
             } else if image_failed {
-                return self.retry_image(visible.image.clone());
+                return self.retry_image(visible.image.clone(), Action::Upload);
             } else if redraw {
                 self.action = Action::Redraw(visible.image.clone());
             }
@@ -395,20 +395,13 @@ impl NoticeOverlay {
             },
             Action::Upload(image) => {
                 if result.is_err() || image_failed {
-                    return self.retry_image(image);
+                    return self.retry_image(image, Action::Upload);
                 }
                 self.action = Action::Show(image);
             }
-            Action::Redraw(mut image) => {
+            Action::Redraw(image) => {
                 if result.is_err() || image_failed {
-                    if image.half_size {
-                        self.action = Action::Hide;
-                        return Err(io::Error::other(
-                            "VR 通知の画像を SteamVR に渡せませんでした。",
-                        ));
-                    }
-                    image.half_size = true;
-                    self.action = Action::Redraw(image);
+                    return self.retry_image(image, Action::Redraw);
                 } else if let Some(visible) = &mut self.visible {
                     visible.image = image;
                 }
@@ -423,7 +416,7 @@ impl NoticeOverlay {
                     shown_at: now,
                 });
                 if image_failed && let Some(visible) = &self.visible {
-                    return self.retry_image(visible.image.clone());
+                    return self.retry_image(visible.image.clone(), Action::Upload);
                 }
             }
             Action::Hide => {
@@ -448,7 +441,11 @@ impl NoticeOverlay {
         Ok(())
     }
 
-    fn retry_image(&mut self, mut image: NoticeImage) -> io::Result<()> {
+    fn retry_image(
+        &mut self,
+        mut image: NoticeImage,
+        action: fn(NoticeImage) -> Action,
+    ) -> io::Result<()> {
         if image.half_size {
             self.action = Action::Hide;
             return Err(io::Error::other(
@@ -456,7 +453,7 @@ impl NoticeOverlay {
             ));
         }
         image.half_size = true;
-        self.action = Action::Upload(image);
+        self.action = action(image);
         Ok(())
     }
 
