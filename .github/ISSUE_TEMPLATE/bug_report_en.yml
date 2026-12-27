@@ -47,6 +47,6 @@ body:
     id: bundle
     attributes:
       label: Report file
-      description: Drag the zip file created under "Report a problem" in Settings here to attach it. Check its contents before you attach it.
+      description: If you created a report file under "Report a problem" in Settings, say so here. The file includes records such as positions, so don't attach it to a public issue as is.
     validations:
       required: false
