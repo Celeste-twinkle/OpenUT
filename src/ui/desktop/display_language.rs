@@ -60,7 +60,7 @@ struct Pending {
 }
 
 fn pending_id() -> Id {
-    Id::new("pending-display-language")
+    Id::unique("pending-display-language")
 }
 
 enum ChangeError {
