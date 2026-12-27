@@ -1,10 +1,12 @@
 // Usage: node docs/design/ui/mock/l10n-fit.js   (prints the tables of languages.md, 4). Needs Playwright, fonts-noto-cjk
-// and Selawik (languages.md 5). Measures the words that have a fixed place, in Japanese and in the drafts of l10n.js:
-// the settings, the dialogs, the main window, the setup steps, the SteamVR dashboard and the notice in VR. It fails when a
-// fixed English word of l10n.js is not a text of docs/design/ui/text/*.toml (#1187).
+// and Selawik (languages.md 5). Measures the words that have a fixed place, in every language of l10n.js: the
+// settings, the dialogs, the main window, the setup steps, the SteamVR dashboard and the notice in VR. A language that has
+// only drafts (l10n.js) is left out of the rows without drafts. It stops when l10n-text.js is not the copy of
+// docs/design/ui/text/*.toml (#1187, #1190).
 const { chromium } = require("playwright");
 const fs = require("fs");
 const path = require("path");
+const { build, OUT } = require("./l10n-text-build.js");
 const LANGS = ["ja", "en", "zh-Hans", "zh-Hant", "ko"];
 const url = (file, lang) => "file://" + path.resolve(__dirname, file) + (lang === "ja" ? "?s=" : `?lang=${lang}&s=`);
 
@@ -12,7 +14,7 @@ const url = (file, lang) => "file://" + path.resolve(__dirname, file) + (lang ==
 function measureDesktop() {
   const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
   const m = (w, px, s) => window.OpenUTWrap.measure(`${w} ${px}px ${fam}`, s.replace(/\|/g, ""));
-  const X = window.OpenUTText, W = X.words, T = W.set, R = W.rel, V = R.vr, E = W.exit, en = window.OpenUTLang === "en", ja = window.OpenUTLang === "ja";
+  const X = window.OpenUTText, W = X.words, T = W.set, R = W.rel, V = R.vr, E = W.exit, lang = window.OpenUTLang;
   const rows = [];
   const add = (place, w, px, list, room, extra) => {
     const all = list.map((s) => [s.replace(/\|/g, ""), m(w, px, s) + (extra || 0)]).sort((a, b) => b[1] - a[1]);
@@ -35,7 +37,7 @@ function measureDesktop() {
   add("終了のダイアログの題（432）", 700, 16, [E.title, E.quitTitle, E.failed(5).title], 432);
   const btns = (a) => a.reduce((x, s) => x + m(700, 14, s) + 32, 0) + 8 * (a.length - 1);
   rows.push({ place: "終了のダイアログのボタン 3 つ（432）", words: [E.cancel, E.restart, E.off].join("、"), need: Math.ceil(btns([E.cancel, E.restart, E.off])), room: 432 });
-  if (en || ja) {
+  if (lang === "ja" || window.OpenUTCatalog[lang]) {
     const D = W.dlg, keys = ["hub", "dongle", "stopHub", "stopData", "stopDongle"];
     add("操作を始められないときのダイアログの題（392）", 700, 16, keys.map((k) => D[k].title), 392);
     add("同じダイアログの本文（392）", 400, 14, keys.map((k) => D[k].body), 392);
@@ -81,18 +83,11 @@ function measureNotice() {
   });
 }
 
-// The English texts of the .toml files. Their strings are written the same way as in JSON.
-const TEXT = path.resolve(__dirname, "../text");
-const english = new Set(fs.readdirSync(TEXT).filter((f) => f.endsWith(".toml") && !/^(glossary|languages|lock)\./.test(f))
-  .flatMap((f) => [...fs.readFileSync(path.join(TEXT, f), "utf8").matchAll(/^en = (".*")\r?$/gm)].map((m) => JSON.parse(m[1]))));
-// Not in the .toml files: the page SteamVR has the same name in every language, and the app does not show recalib
-// (notify.md 2.6).
-const ELSEWHERE = /^(words\.set\.nav\.steamvr$|recalib\.)/;
-function strings(o, at) {
-  return Object.entries(o).flatMap(([k, v]) => (typeof v === "string" ? [[at + k, v]] : v && typeof v === "object" ? strings(v, `${at}${k}.`) : []));
-}
-
 (async () => {
+  if (fs.readFileSync(OUT, "utf8") !== build()) {
+    console.error("l10n-text.js is not the copy of docs/design/ui/text/*.toml: run node docs/design/ui/mock/l10n-text-build.js");
+    process.exit(1);
+  }
   const browser = await chromium.launch();
   const run = async (file, scene, lang, fn) => {
     const page = await browser.newPage();
@@ -104,11 +99,7 @@ function strings(o, at) {
   };
   const all = async (file, scene, fn) => Object.fromEntries(await Promise.all(LANGS.map(async (l) => [l, await run(file, scene, l, fn)])));
   const [desk, dash, note] = await Promise.all([all("dialogs.html", "hub", measureDesktop), all("dashboard.html", "needed", measureDashboard), all("vr.html", "", measureNotice)]);
-  const words = strings(await run("dialogs.html", "hub", "en", () => JSON.parse(JSON.stringify(window.OpenUTL10n))), "");
   await browser.close();
-  const other = words.filter(([at, s]) => !ELSEWHERE.test(at) && !english.has(s));
-  for (const [at, s] of other) console.error(`${at}: "${s}" is not a text of docs/design/ui/text/*.toml`);
-  if (other.length) process.exitCode = 1;
   const esc = (s) => s.replace(/\u00A0/g, " ").replace(/[\\|]/g, "\\$&");
   let bad = 0;
   const table = (t) => {
