@@ -5,9 +5,10 @@ use std::fmt;
 
 use openut_bridge::{Pose as BridgePose, TrackingState};
 use openut_space::estimate::{
-    Estimator, Event, EventKind, LearningGuardStatistics, LearningRuleStatistics, ModelSwapCounter,
-    PartEvent, PartEventKind, PartStatus, Phase, PriorSnapshot, Reason, Reference, ReferenceId,
-    RoleRestart, TrackerSample, WrongResume,
+    BinnedPrior, Estimator, Event, EventKind, FitBaseline, LearningGuardStatistics,
+    LearningRuleStatistics, ModelSwapCounter, Params, PartEvent, PartEventKind, PartStatus, Phase,
+    PriorArchive, PriorSnapshot, Reason, Reference, ReferenceId, RoleRestart, TrackerSample,
+    WrongResume,
 };
 use openut_space::{Quat, Vec3};
 
@@ -189,11 +190,15 @@ pub(super) struct RuntimeEstimate {
 
 impl RuntimeEstimate {
     pub(super) fn new(settings: EstimateSettings) -> Self {
-        let mut engine = Estimator::new(openut_space::estimate::Params {
+        Self::with_params(settings, Params::default())
+    }
+
+    pub(super) fn with_params(settings: EstimateSettings, params: Params) -> Self {
+        let mut engine = Estimator::new(Params {
             turn_torso_deg: f64::from(settings.turn_torso_deg),
             turn_foot_deg: f64::from(settings.turn_foot_deg),
             turn_undecided_deg: f64::from(settings.turn_undecided_deg),
-            ..openut_space::estimate::Params::default()
+            ..params
         })
         // File settings have already passed the integer/range validation.
         // Retain safe defaults for an invalid programmatic settings value.
@@ -609,6 +614,18 @@ impl RuntimeEstimate {
 
     pub(super) fn prior_snapshot(&self) -> PriorSnapshot {
         self.engine.prior_snapshot()
+    }
+
+    pub(super) fn set_prior_archive(&mut self, legacy: PriorSnapshot, archive: PriorArchive) {
+        let _ = self.engine.set_prior_archive(legacy, archive);
+    }
+
+    pub(super) fn binned_prior_snapshot(&self) -> Vec<BinnedPrior> {
+        self.engine.binned_prior_snapshot()
+    }
+
+    pub(super) fn used_prior_fits(&self) -> Vec<[FitBaseline; 3]> {
+        self.engine.used_prior_fits()
     }
 
     pub(super) fn take_prior_logs(&mut self) -> Vec<String> {

@@ -214,6 +214,227 @@ fn chain_skips_ineligible_middle_night_and_cyclic_wraps_to_last_night() {
 }
 
 #[test]
+fn archive_chain_keeps_both_preceding_nights_and_excludes_the_current_night() {
+    use super::super::{prior, replay};
+
+    let first = Fixture::new(&three_trackers(26));
+    let second = Fixture::new(&three_trackers(29));
+    let third = Fixture::new(&three_trackers(32));
+    let paths = [&*first.0, &*second.0, &*third.0];
+    let options = prior_options(
+        &paths,
+        &[
+            "--prior",
+            "chain",
+            "--set",
+            "part_votes=2",
+            "--set",
+            "fit_gap_s=1",
+            "--set",
+            "prior_min_samples=20",
+            "--set",
+            "ridge_ready_samples=1",
+            // A runtime age of 86 ms must not expire evaluation nights.
+            "--set",
+            "prior_max_age_days=0.000001",
+            "--variant",
+            "archive=ridge,fit_watch=1,prior_form=2",
+        ],
+    );
+    let variant = &options.variants[0];
+    let count = |input: &prior::Input| {
+        let prior::Input::Archive(archive) = input else {
+            panic!("wrong previous-night prior form");
+        };
+        assert!(
+            archive.groups.len() <= 1,
+            "the three fixtures have the same fit"
+        );
+        archive.groups.first().map_or(0, |group| {
+            group.prior.bins[3]
+                .parts
+                .iter()
+                .find(|part| part.part == Part::Torso)
+                .unwrap()
+                .samples
+        })
+    };
+    let samples = |path: &Path| {
+        let fitted = replay::record_binned_prior(path, &options, variant).unwrap();
+        assert_eq!(fitted.len(), 1);
+        fitted[0].bins[3]
+            .parts
+            .iter()
+            .find(|part| part.part == Part::Torso)
+            .unwrap()
+            .samples
+    };
+    let n1 = samples(paths[0]);
+    let n2 = samples(paths[1]);
+    assert!(n1 > 0 && n2 > 0 && n1 + n2 < variant.params.prior_bin_cap);
+    let nights = prior::nights(&options, &options.variants).unwrap();
+    let chain: Vec<_> = nights[0].as_ref().unwrap().iter().map(count).collect();
+    assert_eq!(chain, [0, n1, n1 + n2]);
+
+    let mut cyclic = options.clone();
+    cyclic.prior = Some(PriorMode::Cyclic);
+    let nights = prior::nights(&cyclic, &cyclic.variants).unwrap();
+    assert_eq!(
+        nights[0]
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(count)
+            .collect::<Vec<_>>(),
+        [samples(paths[2]), n1, n1 + n2]
+    );
+}
+
+fn archive_recording(
+    torso_height: f64,
+    parts: &[(Part, f64)],
+) -> Vec<openut_space::estimate::BinnedPrior> {
+    use openut_space::Vec3;
+    use openut_space::estimate::{BinnedPrior, FitBaseline};
+
+    let mut bins: [PriorSnapshot; 4] = Default::default();
+    bins[3].parts = parts
+        .iter()
+        .map(|&(part, marker)| PartPrior {
+            part,
+            samples: 18_000,
+            subsets: vec![SubsetPrior {
+                fit: None,
+                references: vec![],
+                hip: false,
+                samples: 18_000,
+                gram: vec![0.0; 210],
+                rhs: vec![[marker, 0.0, 0.0]; 20],
+                min: vec![0.0; 20],
+                max: vec![1.0; 20],
+            }],
+        })
+        .collect();
+    vec![BinnedPrior {
+        fit: [torso_height, 0.2, 0.2].map(|height_m| FitBaseline {
+            height_m,
+            hmd_height_m: 1.7,
+            up: Vec3::new(0.0, 1.0, 0.0),
+            forward: Vec3::new(0.0, 0.0, -1.0),
+            scatter: [0.0; 4],
+            samples: 20,
+        }),
+        bins,
+    }]
+}
+
+#[test]
+fn archive_cyclic_fills_only_parts_missing_from_the_past() {
+    use super::super::prior;
+    use openut_space::estimate::Params;
+
+    let mut recordings = [
+        archive_recording(1.0, &[(Part::Torso, 1.0)]),
+        archive_recording(1.0, &[(Part::Torso, 2.0)]),
+        archive_recording(1.0, &[(Part::Left, 3.0)]),
+    ];
+    let params = Params::default();
+    let chain = prior::archive_inputs(&recordings, PriorMode::Chain, false, &params).unwrap();
+    let cyclic = prior::archive_inputs(&recordings, PriorMode::Cyclic, false, &params).unwrap();
+    let existing = &chain[1].groups[0];
+    let supplemented = &cyclic[1].groups[0];
+    let parts = &supplemented.prior.bins[3].parts;
+
+    assert!(chain[0].groups.is_empty());
+    assert_eq!(chain[1].groups.len(), 1);
+    assert_eq!(existing.prior.bins[3].parts.len(), 1);
+    assert_eq!(cyclic[1].groups.len(), 1);
+    assert_eq!(
+        parts.iter().map(|part| part.part).collect::<Vec<_>>(),
+        [Part::Torso, Part::Left]
+    );
+    assert_eq!(parts[0], existing.prior.bins[3].parts[0]);
+    assert_eq!(parts[0].subsets[0].rhs[0][0], 1.0);
+    assert_eq!(parts[1].subsets[0].rhs[0][0], 3.0);
+    assert_eq!(supplemented.prior.fit, existing.prior.fit);
+    assert_eq!(supplemented.last_used, existing.last_used);
+
+    // With no previous night the left foot and torso come from separate
+    // future nights, the newest available night for each part.
+    let first = &cyclic[0].groups[0].prior.bins[3].parts;
+    assert_eq!(first[0].subsets[0].rhs[0][0], 2.0);
+    assert_eq!(first[1].subsets[0].rhs[0][0], 3.0);
+    assert_eq!(
+        cyclic[2], chain[2],
+        "do not reuse a future input as historical data"
+    );
+    assert_eq!(
+        chain[2].groups[0].prior.bins[3].parts[0].subsets[0].rhs[0][0],
+        1.5
+    );
+
+    // Even when the future source also records the torso, its average
+    // must not leak into the already available historical statistics.
+    recordings[2] = archive_recording(1.02, &[(Part::Torso, 9.0), (Part::Left, 3.0)]);
+    let overlapping =
+        prior::archive_inputs(&recordings, PriorMode::Cyclic, false, &params).unwrap();
+    assert_eq!(overlapping[1], cyclic[1]);
+}
+
+#[test]
+fn archive_cyclic_keeps_different_fits_separate_and_never_evicts_a_past_group() {
+    use super::super::prior;
+    use openut_space::estimate::Params;
+
+    let recordings = [
+        archive_recording(0.5, &[(Part::Torso, 1.0)]),
+        archive_recording(0.8, &[(Part::Torso, 2.0)]),
+        archive_recording(1.1, &[(Part::Torso, 3.0)]),
+        Vec::new(),
+        archive_recording(1.4, &[(Part::Left, 4.0)]),
+    ];
+    let params = Params::default();
+    let chain = prior::archive_inputs(&recordings, PriorMode::Chain, false, &params).unwrap();
+    let cyclic = prior::archive_inputs(&recordings, PriorMode::Cyclic, false, &params).unwrap();
+
+    assert_eq!(cyclic[1].groups.len(), 2);
+    assert_eq!(cyclic[1].groups[0].prior.fit, recordings[4][0].fit);
+    assert_eq!(cyclic[1].groups[0].prior.bins[3].parts[0].part, Part::Left);
+    assert_eq!(cyclic[1].groups[1], chain[1].groups[0]);
+    assert_eq!(chain[3].groups.len(), 3);
+    assert_eq!(
+        cyclic[3], chain[3],
+        "no slot for the incompatible future fit"
+    );
+}
+
+#[test]
+fn archive_cyclic_does_not_wrap_a_part_that_was_recorded_before_eviction() {
+    use super::super::prior;
+    use openut_space::estimate::Params;
+
+    let recordings = [
+        archive_recording(0.3, &[(Part::Left, 1.0)]),
+        archive_recording(0.6, &[(Part::Torso, 2.0)]),
+        archive_recording(0.9, &[(Part::Torso, 3.0)]),
+        archive_recording(1.2, &[(Part::Torso, 4.0)]),
+        Vec::new(),
+        archive_recording(1.2, &[(Part::Left, 5.0)]),
+    ];
+    let params = Params::default();
+    let chain = prior::archive_inputs(&recordings, PriorMode::Chain, false, &params).unwrap();
+    let cyclic = prior::archive_inputs(&recordings, PriorMode::Cyclic, false, &params).unwrap();
+    assert_eq!(chain[4].groups.len(), 3);
+    assert!(chain[4].groups.iter().all(|group| {
+        group.prior.bins[3]
+            .parts
+            .iter()
+            .all(|part| part.part != Part::Left)
+    }));
+    assert_eq!(cyclic[4], chain[4]);
+}
+
+#[test]
 fn swapping_prior_exchanges_foot_statistics_without_touching_torso() {
     let mut first = source_parts(10);
     first.parts[1].samples = 20;

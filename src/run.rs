@@ -717,16 +717,17 @@ mod windows {
             on_overflow,
             || {
                 let (prior_store, prior, prior_notice) =
-                    super::estimate_prior::EstimatePrior::start(
+                    super::estimate_prior::EstimatePrior::start_with_params(
                         config.estimate,
                         prior_path,
                         prior_started_unix_s,
+                        &openut_space::estimate::Params::default(),
                     );
                 if let Some(notice) = prior_notice {
                     startup_log.write(format_args!("{}", notice.message()));
                 }
                 let mut pipeline = Pipeline::from_config(session_id(), 0, config)
-                    .with_estimate_prior(prior_store, prior)
+                    .with_prior_startup(prior_store, prior)
                     .with_tracker_names(names, move |bytes| names_file.save(bytes));
                 let mut motion_recording = None;
                 let mut motion_open_error = None;

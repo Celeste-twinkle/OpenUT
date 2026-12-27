@@ -10,11 +10,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use openut_core::time::{LogDate, LogTime, UtcOffset};
 use openut_space::Vec3;
 use openut_space::estimate::{
-    FitBaseline, FitSignature, Part, PartPrior, PriorSnapshot, SubsetPrior,
+    BinnedPrior, FitBaseline, FitSignature, Params, Part, PartPrior, PriorArchive, PriorSnapshot,
+    SubsetPrior,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::config::{EstimateMethod, EstimateMode, EstimateSettings};
+
+mod archive;
 
 const FORMAT_VERSION: u32 = 1;
 const FEATURE_VERSION: u32 = 1;
@@ -196,20 +199,38 @@ impl SavedPart {
         PartPrior {
             part: self.part.into(),
             samples: self.samples,
-            subsets: self
-                .subsets
-                .iter()
-                .map(|subset| SubsetPrior {
-                    fit: subset.fit.as_ref().map(SavedSignature::snapshot),
-                    references: subset.references.iter().copied().map(Into::into).collect(),
-                    hip: subset.hip,
-                    samples: subset.samples,
-                    gram: subset.gram.clone(),
-                    rhs: subset.rhs.clone(),
-                    min: subset.min.clone(),
-                    max: subset.max.clone(),
-                })
-                .collect(),
+            subsets: self.subsets.iter().map(SavedSubset::snapshot).collect(),
+        }
+    }
+}
+
+impl SavedSubset {
+    fn snapshot(&self) -> SubsetPrior {
+        SubsetPrior {
+            fit: self.fit.as_ref().map(SavedSignature::snapshot),
+            references: self.references.iter().copied().map(Into::into).collect(),
+            hip: self.hip,
+            samples: self.samples,
+            gram: self.gram.clone(),
+            rhs: self.rhs.clone(),
+            min: self.min.clone(),
+            max: self.max.clone(),
+        }
+    }
+}
+
+impl From<SubsetPrior> for SavedSubset {
+    fn from(subset: SubsetPrior) -> Self {
+        Self {
+            fit: subset.fit.as_ref().map(Into::into),
+            references: subset.references.into_iter().map(Into::into).collect(),
+            hip: subset.hip,
+            length: subset.min.len(),
+            samples: subset.samples,
+            gram: subset.gram,
+            rhs: subset.rhs,
+            min: subset.min,
+            max: subset.max,
         }
     }
 }
@@ -323,21 +344,7 @@ impl SavedPrior {
                 part: part_name.into(),
                 written_at: timestamp(now_unix_s),
                 samples: part.samples,
-                subsets: part
-                    .subsets
-                    .into_iter()
-                    .map(|subset| SavedSubset {
-                        fit: subset.fit.as_ref().map(Into::into),
-                        references: subset.references.into_iter().map(Into::into).collect(),
-                        hip: subset.hip,
-                        length: subset.min.len(),
-                        samples: subset.samples,
-                        gram: subset.gram,
-                        rhs: subset.rhs,
-                        min: subset.min,
-                        max: subset.max,
-                    })
-                    .collect(),
+                subsets: part.subsets.into_iter().map(Into::into).collect(),
             };
             if let Some(previous) = self
                 .parts
@@ -432,15 +439,39 @@ impl PriorIo for FileIo {
 }
 
 struct Worker {
-    requests: mpsc::Sender<PriorSnapshot>,
+    requests: mpsc::Sender<Request>,
     notices: mpsc::Receiver<PriorNotice>,
     handle: JoinHandle<()>,
+}
+
+enum Request {
+    Legacy(PriorSnapshot),
+    Archive {
+        night: Vec<BinnedPrior>,
+        used: Vec<[FitBaseline; 3]>,
+    },
+}
+
+impl Request {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Legacy(snapshot) => snapshot.parts.is_empty(),
+            Self::Archive { night, used } => night.is_empty() && used.is_empty(),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PriorStartup {
+    pub(super) legacy: Option<PriorSnapshot>,
+    pub(super) archive: PriorArchive,
 }
 
 pub(super) struct EstimatePrior {
     worker: Option<Worker>,
     next_save: Duration,
     notices: Vec<PriorNotice>,
+    params: Option<Arc<Params>>,
 }
 
 impl EstimatePrior {
@@ -450,6 +481,40 @@ impl EstimatePrior {
         now_unix_s: u64,
     ) -> (Self, Option<PriorSnapshot>, Option<PriorNotice>) {
         Self::start_with_fit(settings, path, now_unix_s, false)
+    }
+
+    pub(super) fn start_with_params(
+        settings: EstimateSettings,
+        path: Option<PathBuf>,
+        now_unix_s: u64,
+        params: &Params,
+    ) -> (Self, PriorStartup, Option<PriorNotice>) {
+        if params.prior_form == 2 {
+            return Self::start_archive(
+                settings,
+                path,
+                now_unix_s,
+                params,
+                Arc::new(FileIo),
+                Arc::new(unix_now),
+            );
+        }
+        let (mut store, legacy, notice) = if params.fit_watch == 1.0 {
+            Self::start_with_fit(settings, path, now_unix_s, true)
+        } else {
+            Self::start(settings, path, now_unix_s)
+        };
+        if params.fit_watch == 1.0 {
+            store.params = Some(Arc::new(params.clone()));
+        }
+        (
+            store,
+            PriorStartup {
+                legacy,
+                ..PriorStartup::default()
+            },
+            notice,
+        )
     }
 
     fn start_with_fit(
@@ -487,15 +552,8 @@ impl EstimatePrior {
         clock: Arc<dyn Fn() -> u64 + Send + Sync>,
         fit_watch: bool,
     ) -> (Self, Option<PriorSnapshot>, Option<PriorNotice>) {
-        let mut store = Self {
-            worker: None,
-            next_save: SAVE_INTERVAL,
-            notices: Vec::new(),
-        };
-        if !settings.history
-            || settings.method != EstimateMethod::Ridge
-            || settings.mode != EstimateMode::Estimate
-        {
+        let mut store = Self::new();
+        if !history_enabled(settings) {
             return (store, None, None);
         }
         let Some(path) = path else {
@@ -519,22 +577,95 @@ impl EstimatePrior {
         if fit_watch {
             saved.version = 2;
         }
+        store.spawn(move |receiver, sender| save_worker(path, saved, receiver, sender, io, clock));
+        (store, snapshot, notice)
+    }
+
+    fn start_archive(
+        settings: EstimateSettings,
+        path: Option<PathBuf>,
+        now_unix_s: u64,
+        params: &Params,
+        io: Arc<dyn PriorIo>,
+        clock: Arc<dyn Fn() -> u64 + Send + Sync>,
+    ) -> (Self, PriorStartup, Option<PriorNotice>) {
+        let mut store = Self::new();
+        if params.validate().is_err() {
+            return (store, PriorStartup::default(), Some(PriorNotice::Read));
+        }
+        let params = Arc::new(params.clone());
+        store.params = Some(Arc::clone(&params));
+        if !history_enabled(settings) {
+            return (store, PriorStartup::default(), None);
+        }
+        let Some(path) = path else {
+            return (store, PriorStartup::default(), Some(PriorNotice::Read));
+        };
+        let (mut archive, mut notice) = match io
+            .read(&path)
+            .and_then(|bytes| archive::ArchiveFile::decode(&bytes))
+        {
+            Ok(archive) => (archive, None),
+            Err(_) => (archive::ArchiveFile::default(), Some(PriorNotice::Read)),
+        };
+        let (startup, expired) = archive.startup(now_unix_s, &params);
+        if expired {
+            notice = Some(PriorNotice::Read);
+        }
+        store.spawn(move |requests, notices| {
+            for request in requests {
+                if let Request::Archive { night, used } = request {
+                    let result = archive
+                        .merge_night(&night, &used, clock(), &params)
+                        .and_then(|bytes| match bytes {
+                            Some(bytes) => io.write(&path, &bytes),
+                            None => Ok(()),
+                        });
+                    if result.is_err() {
+                        let _ = notices.send(PriorNotice::Write);
+                    }
+                }
+            }
+        });
+        (store, startup, notice)
+    }
+
+    fn new() -> Self {
+        Self {
+            worker: None,
+            next_save: SAVE_INTERVAL,
+            notices: Vec::new(),
+            params: None,
+        }
+    }
+
+    fn spawn(
+        &mut self,
+        worker: impl FnOnce(mpsc::Receiver<Request>, mpsc::Sender<PriorNotice>) + Send + 'static,
+    ) {
         let (requests, receiver) = mpsc::channel();
         let (sender, notices) = mpsc::channel();
         match thread::Builder::new()
             .name("estimate-prior".to_owned())
-            .spawn(move || save_worker(path, saved, receiver, sender, io, clock))
+            .spawn(move || worker(receiver, sender))
         {
             Ok(handle) => {
-                store.worker = Some(Worker {
+                self.worker = Some(Worker {
                     requests,
                     notices,
                     handle,
                 })
             }
-            Err(_) => store.notices.push(PriorNotice::Write),
+            Err(_) => self.notices.push(PriorNotice::Write),
         }
-        (store, snapshot, notice)
+    }
+
+    pub(super) fn params(&self) -> Option<&Params> {
+        self.params.as_deref()
+    }
+
+    pub(super) fn uses_archive(&self) -> bool {
+        self.params().is_some_and(|params| params.prior_form == 2)
     }
 
     pub(super) fn due(&self, at: Duration) -> bool {
@@ -543,15 +674,28 @@ impl EstimatePrior {
 
     /// Called after learning: the caller copies statistics only when due.
     pub(super) fn snapshot(&mut self, at: Duration, snapshot: PriorSnapshot) {
+        self.enqueue(at, Request::Legacy(snapshot));
+    }
+
+    pub(super) fn snapshot_binned(
+        &mut self,
+        at: Duration,
+        night: Vec<BinnedPrior>,
+        used: Vec<[FitBaseline; 3]>,
+    ) {
+        self.enqueue(at, Request::Archive { night, used });
+    }
+
+    fn enqueue(&mut self, at: Duration, request: Request) {
         if !self.due(at) {
             return;
         }
         self.next_save = at.saturating_add(SAVE_INTERVAL);
-        self.send(snapshot);
+        self.send(request);
     }
 
-    fn send(&mut self, snapshot: PriorSnapshot) {
-        if snapshot.parts.is_empty() {
+    fn send(&mut self, snapshot: Request) {
+        if snapshot.is_empty() {
             return;
         }
         if let Some(worker) = &self.worker
@@ -570,7 +714,20 @@ impl EstimatePrior {
 
     /// Only orderly shutdown requests the final snapshot and waits for file I/O.
     pub(super) fn finish(&mut self, snapshot: PriorSnapshot) -> Vec<PriorNotice> {
-        self.send(snapshot);
+        self.send(Request::Legacy(snapshot));
+        self.join()
+    }
+
+    pub(super) fn finish_binned(
+        &mut self,
+        night: Vec<BinnedPrior>,
+        used: Vec<[FitBaseline; 3]>,
+    ) -> Vec<PriorNotice> {
+        self.send(Request::Archive { night, used });
+        self.join()
+    }
+
+    fn join(&mut self) -> Vec<PriorNotice> {
         if let Some(Worker {
             requests,
             notices,
@@ -587,6 +744,12 @@ impl EstimatePrior {
     }
 }
 
+fn history_enabled(settings: EstimateSettings) -> bool {
+    settings.history
+        && settings.method == EstimateMethod::Ridge
+        && settings.mode == EstimateMode::Estimate
+}
+
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -596,12 +759,15 @@ fn unix_now() -> u64 {
 fn save_worker(
     path: PathBuf,
     mut saved: SavedPrior,
-    receiver: mpsc::Receiver<PriorSnapshot>,
+    receiver: mpsc::Receiver<Request>,
     notices: mpsc::Sender<PriorNotice>,
     io: Arc<dyn PriorIo>,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
 ) {
-    for snapshot in receiver {
+    for request in receiver {
+        let Request::Legacy(snapshot) = request else {
+            continue;
+        };
         let mut updated = saved.clone();
         let result = updated
             .replace_parts(snapshot, clock())
@@ -954,9 +1120,12 @@ mod tests {
         assert_eq!(estimate.method, EstimateMethod::Ridge);
         assert_eq!(estimate.gate, crate::config::EstimateGate::Turn);
         assert!(estimate.history);
-        let (mut store, loaded, notice) = EstimatePrior::start(estimate, Some(path.clone()), NOW);
+        let (mut store, loaded, notice) =
+            EstimatePrior::start_with_params(estimate, Some(path.clone()), NOW, &Params::default());
         assert_eq!(notice, None);
-        assert_eq!(loaded, Some(expected.clone()));
+        assert_eq!(loaded.legacy, Some(expected.clone()));
+        assert!(loaded.archive.groups.is_empty());
+        assert!(!store.uses_archive());
         assert!(!store.due(Duration::from_secs(599)));
         assert!(store.due(Duration::from_secs(600)));
         fs::write(&path, b"must be replaced by the default runtime writer").unwrap();
@@ -1185,6 +1354,232 @@ mod tests {
             .map(|p| (p, fit.target.clone()))
             .collect();
         snapshot
+    }
+
+    fn archive_params() -> Params {
+        Params {
+            fit_watch: 1.0,
+            prior_form: 2,
+            ..Params::default()
+        }
+    }
+
+    fn binned_prior(bin: usize, samples: u64, value: f64) -> BinnedPrior {
+        let mut snapshot = fitted_snapshot();
+        snapshot.parts[0].samples = samples;
+        let subset = &mut snapshot.parts[0].subsets[0];
+        subset.samples = samples;
+        subset.rhs[0][0] = value;
+        let fit = subset
+            .fit
+            .as_ref()
+            .unwrap()
+            .context
+            .iter()
+            .map(|(_, baseline)| baseline.clone())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let mut bins = std::array::from_fn(|_| PriorSnapshot::default());
+        bins[bin] = snapshot;
+        BinnedPrior { fit, bins }
+    }
+
+    fn start_archive(io: Arc<dyn PriorIo>) -> (EstimatePrior, PriorStartup, Option<PriorNotice>) {
+        EstimatePrior::start_archive(
+            settings(),
+            Some(PathBuf::from("synthetic-prior.json")),
+            NOW,
+            &archive_params(),
+            io,
+            Arc::new(|| NOW),
+        )
+    }
+
+    fn archive_bytes(at: u64) -> Vec<u8> {
+        let mut night = binned_prior(3, MIN_SAMPLES, 2.0);
+        night.bins[0] = binned_prior(0, SUBSET_SAMPLES, 9.0).bins[0].clone();
+        archive::ArchiveFile::default()
+            .merge_night(&[night], &[], at, &archive_params())
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn archived_periodic_and_final_save_each_start_from_the_previous_night() {
+        let prior = archive_bytes(NOW - 86_400);
+        let io = Arc::new(MemoryIo {
+            bytes: Mutex::new(Some(prior)),
+            ..MemoryIo::default()
+        });
+        let (mut store, startup, notice) = start_archive(io.clone());
+        assert!(notice.is_none());
+        let previous = &startup.archive.groups[0].prior.bins;
+        assert_eq!(previous[3].parts[0].subsets[0].rhs[0][0], 2.0);
+        let night = binned_prior(3, MIN_SAMPLES, 6.0);
+        store.snapshot_binned(SAVE_INTERVAL, vec![night.clone()], Vec::new());
+        assert!(store.finish_binned(vec![night], Vec::new()).is_empty());
+        assert_eq!(io.reads.load(Ordering::Relaxed), 1);
+        assert_eq!(io.writes.load(Ordering::Relaxed), 2);
+        let bytes = io.bytes.lock().unwrap();
+        let saved = archive::ArchiveFile::decode(bytes.as_ref().unwrap()).unwrap();
+        assert_eq!(saved.archive.groups.len(), 1);
+        let actual = &saved.archive.groups[0].prior.bins;
+        assert_eq!(actual[0], previous[0]);
+        assert_eq!(actual[3].parts[0].subsets[0].samples, 3_000);
+        assert_eq!(actual[3].parts[0].subsets[0].rhs[0][0], 4.0);
+    }
+
+    #[test]
+    fn v3_migrates_both_legacy_versions_without_inventing_bins() {
+        let v1 = saved(snapshot(), NOW);
+        let fitted = fitted_snapshot();
+        let mut v2 = SavedPrior {
+            version: 2,
+            ..SavedPrior::default()
+        };
+        assert!(v2.replace_parts(fitted.clone(), NOW).unwrap());
+        for (legacy, expected) in [(v1, snapshot()), (v2, fitted)] {
+            let io = Arc::new(MemoryIo {
+                bytes: Mutex::new(Some(json(&legacy))),
+                ..MemoryIo::default()
+            });
+            let (mut store, startup, notice) = start_archive(io.clone());
+            assert!(notice.is_none());
+            assert_eq!(startup.legacy, Some(expected.clone()));
+            assert!(startup.archive.groups.is_empty());
+            assert!(
+                store
+                    .finish_binned(vec![binned_prior(3, MIN_SAMPLES, 2.0)], Vec::new())
+                    .is_empty()
+            );
+            let bytes = io.bytes.lock().unwrap().clone().unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(value["version"], 3);
+            assert_eq!(value["legacy"]["version"], legacy.version);
+            assert!(SavedPrior::decode_with_fit(&bytes, true).is_err());
+            let (mut next, startup, notice) = start_archive(io.clone());
+            assert!(notice.is_none());
+            assert_eq!(startup.legacy, Some(expected));
+            assert_eq!(startup.archive.groups.len(), 1);
+            assert!(next.finish_binned(Vec::new(), Vec::new()).is_empty());
+            assert_eq!(io.writes.load(Ordering::Relaxed), 1);
+        }
+    }
+
+    #[test]
+    fn v3_only_serializes_aggregate_values_and_rejects_malformed_fields() {
+        fn keys(value: &serde_json::Value) -> Vec<&str> {
+            value
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect()
+        }
+        let bytes = archive_bytes(NOW);
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let group = &value["groups"][0];
+        let part = &group["bins"][3][0];
+        assert_eq!(
+            keys(&value),
+            [
+                "feature_version",
+                "groups",
+                "ridge_hip",
+                "ridge_refs",
+                "version"
+            ]
+        );
+        assert_eq!(keys(group), ["bins", "fit", "last_used"]);
+        assert_eq!(keys(part), ["part", "samples", "subsets"]);
+        assert_eq!(
+            keys(&group["fit"][0]),
+            [
+                "forward",
+                "height_m",
+                "hmd_height_m",
+                "samples",
+                "scatter",
+                "up"
+            ]
+        );
+        assert_eq!(
+            keys(&part["subsets"][0]),
+            [
+                "fit",
+                "gram",
+                "hip",
+                "length",
+                "max",
+                "min",
+                "references",
+                "rhs",
+                "samples"
+            ]
+        );
+
+        for invalid_field in ["version", "timestamp", "identifier", "length", "nonfinite"] {
+            let mut broken = value.clone();
+            match invalid_field {
+                "version" => broken["version"] = 4.into(),
+                "timestamp" => broken["groups"][0]["last_used"] = "invalid".into(),
+                "identifier" => broken["groups"][0]["serial"] = "synthetic-private".into(),
+                "length" => broken["groups"][0]["bins"][3][0]["subsets"][0]["length"] = 0.into(),
+                _ => {
+                    broken["groups"][0]["bins"][3][0]["subsets"][0]["gram"][0] =
+                        serde_json::Value::Null;
+                }
+            }
+            let original = serde_json::to_vec(&broken).unwrap();
+            let io = Arc::new(MemoryIo {
+                bytes: Mutex::new(Some(original.clone())),
+                ..MemoryIo::default()
+            });
+            let (mut store, startup, notice) = start_archive(io.clone());
+            assert_eq!(notice, Some(PriorNotice::Read));
+            assert!(startup.archive.groups.is_empty());
+            assert!(startup.legacy.is_none());
+            assert!(store.finish_binned(Vec::new(), Vec::new()).is_empty());
+            assert_eq!(*io.bytes.lock().unwrap(), Some(original));
+        }
+    }
+
+    #[test]
+    fn archived_groups_expire_after_thirty_days_since_last_use() {
+        let age = 30 * 86_400;
+        for (stored, fresh) in [(NOW - age, true), (NOW - age - 1, false), (NOW + 1, true)] {
+            let io = Arc::new(MemoryIo {
+                bytes: Mutex::new(Some(archive_bytes(stored))),
+                ..MemoryIo::default()
+            });
+            let (mut store, startup, notice) = start_archive(io.clone());
+            assert_eq!(notice, (!fresh).then_some(PriorNotice::Read));
+            assert_eq!(startup.archive.groups.len(), usize::from(fresh));
+            assert!(store.finish_binned(Vec::new(), Vec::new()).is_empty());
+            assert_eq!(io.writes.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn using_a_fit_refreshes_its_timestamp_without_new_statistics() {
+        let io = Arc::new(MemoryIo {
+            bytes: Mutex::new(Some(archive_bytes(NOW - 86_400))),
+            ..MemoryIo::default()
+        });
+        let (mut store, startup, notice) = start_archive(io.clone());
+        assert!(notice.is_none());
+        let prior = &startup.archive.groups[0].prior;
+        assert!(
+            store
+                .finish_binned(Vec::new(), vec![prior.fit.clone()])
+                .is_empty()
+        );
+        assert_eq!(io.writes.load(Ordering::Relaxed), 1);
+        let bytes = io.bytes.lock().unwrap();
+        let saved = archive::ArchiveFile::decode(bytes.as_ref().unwrap()).unwrap();
+        assert_eq!(saved.archive.groups[0].last_used, NOW);
+        assert_eq!(&saved.archive.groups[0].prior, prior);
     }
 
     #[test]

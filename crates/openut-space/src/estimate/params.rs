@@ -107,6 +107,9 @@ pub struct Params {
     pub prior_watch_samples: u64,
     pub prior_watch_m: f64,
     pub prior_min_samples: u64,
+    /// 1 replaces each part's record; 2 accumulates height bins by fit.
+    pub prior_form: u64,
+    pub prior_bin_cap: u64,
     pub prior_save_s: f64,
     pub prior_max_age_days: f64,
 }
@@ -208,6 +211,8 @@ impl Default for Params {
             prior_watch_samples: 300,
             prior_watch_m: 0.20,
             prior_min_samples: 18_000,
+            prior_form: 1,
+            prior_bin_cap: 3_000,
             prior_save_s: 600.0,
             prior_max_age_days: 30.0,
         }
@@ -348,6 +353,9 @@ impl Params {
             || self.prior_check_samples == 0
             || self.prior_watch_samples == 0
             || self.prior_min_samples == 0
+            || ![1, 2].contains(&self.prior_form)
+            || !(600..=18_000).contains(&self.prior_bin_cap)
+            || (self.prior_form == 2 && self.fit_watch != 1.0)
             || self.part_window == 0
             || !self.part_agree.is_finite()
             || self.part_agree <= 0.0
@@ -398,6 +406,8 @@ impl Params {
                 | "prior_check_samples"
                 | "prior_watch_samples"
                 | "prior_min_samples"
+                | "prior_form"
+                | "prior_bin_cap"
         ) {
             let v = value.parse().map_err(|_| error())?;
             match name {
@@ -408,6 +418,8 @@ impl Params {
                 "prior_check_samples" => next.prior_check_samples = v,
                 "prior_watch_samples" => next.prior_watch_samples = v,
                 "prior_min_samples" => next.prior_min_samples = v,
+                "prior_form" => next.prior_form = v,
+                "prior_bin_cap" => next.prior_bin_cap = v,
                 _ => next.part_votes = v,
             }
         } else {
@@ -507,10 +519,13 @@ impl Params {
             }
         }
         // Combination validity belongs to the completed option list, so
-        // --set mix_joint=1 --set ood_mix=2 is independent of argument order.
+        // coupled options can be given in either order.
         let mut scalar_check = next.clone();
         scalar_check.mix_joint = 0.0;
         scalar_check.torso_est = 0.0;
+        if scalar_check.prior_form == 2 {
+            scalar_check.fit_watch = 1.0;
+        }
         scalar_check.validate()?;
         if [next.mix_joint, next.torso_est]
             .into_iter()
@@ -526,6 +541,24 @@ impl Params {
 #[cfg(test)]
 mod tests {
     use super::Params;
+
+    #[test]
+    fn prior_form_defaults_to_one_and_two_requires_fit_watch() {
+        let mut params = Params::default();
+        assert_eq!((params.prior_form, params.prior_bin_cap), (1, 3_000));
+        params.set("prior_form", "2").unwrap();
+        assert!(params.validate().is_err());
+        params.set("fit_watch", "1").unwrap();
+        assert!(params.validate().is_ok());
+        for (name, value) in [
+            ("prior_form", "3"),
+            ("prior_bin_cap", "599"),
+            ("prior_bin_cap", "18001"),
+        ] {
+            assert!(params.set(name, value).is_err());
+        }
+        assert_eq!((params.prior_form, params.prior_bin_cap), (2, 3_000));
+    }
 
     #[test]
     fn experimental_defaults_match_the_design() {

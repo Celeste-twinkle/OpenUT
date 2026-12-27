@@ -10,12 +10,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
-use openut_space::estimate::{Gate, Method, Params, PriorSnapshot, StandbyMethod};
+use openut_space::estimate::{Gate, Method, Params, StandbyMethod};
 use openut_space::{Quat, Vec3};
 
 use crate::motion_record::{Pose, ReadError, Row};
 
 use super::long::{BodyPart, LongSettings, Posture, Source, Unseen};
+use super::prior::Input;
 use super::replay::{Converted, Key, Learning, Observed, exceeds, observe_actual_with_fit};
 use super::report::ReadCounts;
 use super::runaways::settings;
@@ -475,7 +476,7 @@ fn watch(
     path: &Path,
     options: &Options,
     variant: &Variant,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
 ) -> Result<Watched, ReadError> {
     let mut watch = Watch::new(&options.long_settings);
     let (stats, fit) = observe_actual_with_fit(path, options, variant, prior, &mut |seen| {

@@ -1,9 +1,24 @@
 //! Previous-night inputs stay in memory and never use the runtime prior file.
 
-use openut_space::estimate::{Method, Part, PriorSnapshot, SubsetPrior};
+use std::collections::BTreeSet;
+
+use openut_space::estimate::{
+    BinnedPrior, Method, Params, Part, PriorArchive, PriorSnapshot, SubsetPrior,
+};
 
 use super::{Options, PriorMode, Variant, replay};
 use crate::motion_record::ReadError;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Input {
+    Legacy(PriorSnapshot),
+    Archive(PriorArchive),
+}
+
+enum Night {
+    Legacy(PriorSnapshot),
+    Binned(Vec<BinnedPrior>),
+}
 
 #[cfg(test)]
 pub(super) fn recordings(
@@ -23,11 +38,11 @@ pub(super) fn recordings(
     })
 }
 
-/// The snapshot of each night for every variant; `None` without `--prior`.
+/// The previous nights' inputs for each variant; `None` without `--prior`.
 pub(super) fn nights(
     options: &Options,
     variants: &[Variant],
-) -> Result<Vec<Option<Vec<PriorSnapshot>>>, ReadError> {
+) -> Result<Vec<Option<Vec<Input>>>, ReadError> {
     let Some(mode) = options.prior else {
         return Ok(vec![None; variants.len()]);
     };
@@ -36,24 +51,128 @@ pub(super) fn nights(
         .flat_map(|variant| (0..options.paths.len()).map(move |night| (variant, night)))
         .collect();
     let records = super::parallel::map_ordered(&tasks, options.jobs, |&(variant, night)| {
-        if variant.method != Method::Ridge || variant.params.prior == 0.0 {
-            Ok(PriorSnapshot::default())
+        let enabled = variant.method == Method::Ridge && variant.params.prior != 0.0;
+        if variant.params.prior_form == 2 {
+            let bins = if enabled {
+                replay::record_binned_prior(
+                    &options.paths[night],
+                    &super::refit::for_night(options, night),
+                    variant,
+                )?
+            } else {
+                Vec::new()
+            };
+            Ok(Night::Binned(bins))
         } else {
-            replay::record_prior(
-                &options.paths[night],
-                &super::refit::for_night(options, night),
-                variant,
-            )
+            let snapshot = if enabled {
+                replay::record_prior(
+                    &options.paths[night],
+                    &super::refit::for_night(options, night),
+                    variant,
+                )?
+            } else {
+                PriorSnapshot::default()
+            };
+            Ok(Night::Legacy(snapshot))
         }
     })?;
     let mut records = records.into_iter();
-    Ok(variants
+    variants
         .iter()
-        .map(|_| {
-            let nights: Vec<_> = records.by_ref().take(options.paths.len()).collect();
-            Some(inputs(&nights, mode, options.prior_swap))
+        .map(|variant| {
+            let nights = records.by_ref().take(options.paths.len());
+            let inputs = if variant.params.prior_form == 2 {
+                let bins = nights
+                    .map(|night| match night {
+                        Night::Binned(bins) => Ok(bins),
+                        Night::Legacy(_) => Err(ReadError::InvalidInput),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                archive_inputs(&bins, mode, options.prior_swap, &variant.params)?
+                    .into_iter()
+                    .map(Input::Archive)
+                    .collect()
+            } else {
+                let snapshots = nights
+                    .map(|night| match night {
+                        Night::Legacy(snapshot) => Ok(snapshot),
+                        Night::Binned(_) => Err(ReadError::InvalidInput),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                inputs(&snapshots, mode, options.prior_swap)
+                    .into_iter()
+                    .map(Input::Legacy)
+                    .collect()
+            };
+            Ok(Some(inputs))
         })
-        .collect())
+        .collect()
+}
+
+pub(super) fn archive_inputs(
+    recordings: &[Vec<BinnedPrior>],
+    mode: PriorMode,
+    swap: bool,
+    params: &Params,
+) -> Result<Vec<PriorArchive>, ReadError> {
+    // The evaluation uses night order to break ties but never expires a
+    // group based on elapsed time (including a variant's runtime age limit).
+    let merge_params = Params {
+        prior_max_age_days: (u64::MAX as f64) / 86_400.0,
+        ..params.clone()
+    };
+    let mut preceding = PriorArchive::default();
+    let mut past_parts = BTreeSet::new();
+    let mut result = Vec::with_capacity(recordings.len());
+    for (night, current) in recordings.iter().enumerate() {
+        // Order the fits by use without ageing them by actual recording dates.
+        let stamp = night as u64 + 1;
+        let mut input = preceding.clone();
+        if mode == PriorMode::Cyclic {
+            // A part qualifies for wraparound only when none of the preceding
+            // nights recorded it, even if its old fit is no longer retained.
+            let mut missing: BTreeSet<_> = [Part::Torso, Part::Left, Part::Right]
+                .into_iter()
+                .filter(|part| !past_parts.contains(part))
+                .collect();
+            for future in recordings[night + 1..].iter().rev() {
+                if missing.is_empty() {
+                    break;
+                }
+                let supplied: BTreeSet<_> = recorded_parts(future)
+                    .filter(|part| missing.remove(part))
+                    .collect();
+                if !supplied.is_empty() {
+                    input
+                        .add_fallbacks(future, &supplied, &merge_params)
+                        .map_err(|_| ReadError::InvalidInput)?;
+                }
+            }
+        }
+        if swap {
+            for group in &mut input.groups {
+                group.prior.fit.swap(1, 2);
+                for bin in &mut group.prior.bins {
+                    swap_feet(bin);
+                }
+            }
+        }
+        result.push(input);
+        if !current.is_empty() {
+            preceding = preceding
+                .merged(current, stamp, &merge_params)
+                .map_err(|_| ReadError::InvalidInput)?;
+            past_parts.extend(recorded_parts(current));
+        }
+    }
+    Ok(result)
+}
+
+fn recorded_parts(night: &[BinnedPrior]) -> impl Iterator<Item = Part> {
+    night
+        .iter()
+        .flat_map(|prior| &prior.bins)
+        .flat_map(|bin| bin.parts.iter().map(|part| part.part))
 }
 
 /// Resolve each anatomical part independently, just as a runtime save preserves
