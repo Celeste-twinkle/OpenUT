@@ -21,6 +21,7 @@ export class HandoffHub extends DurableObject {
       fetch: (input, init) => fetch(input, init),
       now: () => Date.now(),
       schedule: (at) => ctx.storage.setAlarm(at),
+      versionId: env.CF_VERSION_METADATA?.id,
       config,
     });
   }
