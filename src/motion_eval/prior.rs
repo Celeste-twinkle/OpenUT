@@ -1,5 +1,7 @@
 //! Previous-night inputs stay in memory and never use the runtime prior file.
 
+use std::collections::BTreeSet;
+
 use openut_space::estimate::{
     BinnedPrior, Method, Params, Part, PriorArchive, PriorSnapshot, SubsetPrior,
 };
@@ -120,21 +122,32 @@ pub(super) fn archive_inputs(
         ..params.clone()
     };
     let mut preceding = PriorArchive::default();
+    let mut past_parts = BTreeSet::new();
     let mut result = Vec::with_capacity(recordings.len());
     for (night, current) in recordings.iter().enumerate() {
         // Order the fits by use without ageing them by actual recording dates.
         let stamp = night as u64 + 1;
         let mut input = preceding.clone();
-        if mode == PriorMode::Cyclic
-            && input.groups.is_empty()
-            && let Some(future) = recordings[night + 1..]
-                .iter()
-                .rev()
-                .find(|bins| !bins.is_empty())
-        {
-            input = input
-                .merged(future, stamp, &merge_params)
-                .map_err(|_| ReadError::InvalidInput)?;
+        if mode == PriorMode::Cyclic {
+            // A part qualifies for wraparound only when none of the preceding
+            // nights recorded it, even if its old fit is no longer retained.
+            let mut missing: BTreeSet<_> = [Part::Torso, Part::Left, Part::Right]
+                .into_iter()
+                .filter(|part| !past_parts.contains(part))
+                .collect();
+            for future in recordings[night + 1..].iter().rev() {
+                if missing.is_empty() {
+                    break;
+                }
+                let supplied: BTreeSet<_> = recorded_parts(future)
+                    .filter(|part| missing.remove(part))
+                    .collect();
+                if !supplied.is_empty() {
+                    input
+                        .add_fallbacks(future, &supplied, &merge_params)
+                        .map_err(|_| ReadError::InvalidInput)?;
+                }
+            }
         }
         if swap {
             for group in &mut input.groups {
@@ -149,9 +162,17 @@ pub(super) fn archive_inputs(
             preceding = preceding
                 .merged(current, stamp, &merge_params)
                 .map_err(|_| ReadError::InvalidInput)?;
+            past_parts.extend(recorded_parts(current));
         }
     }
     Ok(result)
+}
+
+fn recorded_parts(night: &[BinnedPrior]) -> impl Iterator<Item = Part> {
+    night
+        .iter()
+        .flat_map(|prior| &prior.bins)
+        .flat_map(|bin| bin.parts.iter().map(|part| part.part))
 }
 
 /// Resolve each anatomical part independently, just as a runtime save preserves

@@ -76,7 +76,11 @@ impl Lock {
 
 /// The first 12 digits of the SHA-256 of a Japanese text.
 pub(crate) fn hash(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
+    hash_bytes(text.as_bytes())
+}
+
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
         .iter()
         .take(6)
         .map(|byte| format!("{byte:02x}"))

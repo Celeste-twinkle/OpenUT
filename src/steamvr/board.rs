@@ -2,11 +2,12 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 pub use crate::calib_attempt::DashboardDiagnostics;
-use pixels::DashboardFont as Font;
+pub(crate) use pixels::DashboardFont;
 
 use crate::calib_flow::{CalibrationStatus, CalibrationView};
 use crate::language::Language;
@@ -56,8 +57,12 @@ impl fmt::Display for BoardError {
 
 impl std::error::Error for BoardError {}
 
+pub(crate) fn load_font(language: Language) -> Option<DashboardFont> {
+    pixels::system_font_for(language)
+}
+
 pub struct Dashboard {
-    font: Font,
+    font: Arc<DashboardFont>,
     font_language: Language,
     overlay: BoardOverlay,
     origin: Instant,
@@ -65,17 +70,25 @@ pub struct Dashboard {
 
 impl Dashboard {
     pub fn new() -> Result<Self, BoardError> {
+        #[cfg(windows)]
+        if let Some((language, fonts)) = crate::language::display_fonts() {
+            return Ok(Self::with_font(language, fonts.board));
+        }
         Self::new_for(Language::Ja)
     }
 
     pub fn new_for(language: Language) -> Result<Self, BoardError> {
-        let font = pixels::system_font_for(language).ok_or(BoardError::FontUnavailable)?;
-        Ok(Self {
+        let font = load_font(language).ok_or(BoardError::FontUnavailable)?;
+        Ok(Self::with_font(language, Arc::new(font)))
+    }
+
+    fn with_font(language: Language, font: Arc<DashboardFont>) -> Self {
+        Self {
             font,
             font_language: language,
             overlay: BoardOverlay::default(),
             origin: Instant::now(),
-        })
+        }
     }
 
     /// Polls for the previous command's reply and queues at most one new command.
@@ -85,15 +98,15 @@ impl Dashboard {
         state: ClientState,
         view: &CalibrationView,
     ) -> Result<(), BoardError> {
-        let language = crate::language::current();
-        if self.font_language != language {
-            self.font = pixels::system_font_for(language).ok_or(BoardError::FontUnavailable)?;
+        #[cfg(windows)]
+        if let Some((language, fonts)) = crate::language::display_fonts()
+            && self.font_language != language
+        {
+            self.font = fonts.board;
             self.font_language = language;
         }
-        if self.overlay.language != Some(language) {
-            self.overlay.language = Some(language);
-            self.overlay.pacing.force = true;
-        }
+        let language = self.font_language;
+        self.overlay.set_language(language);
         let widths = self
             .overlay
             .shown
@@ -437,6 +450,13 @@ enum Stage {
 }
 
 impl BoardOverlay {
+    fn set_language(&mut self, language: Language) {
+        if self.language != Some(language) {
+            self.language = Some(language);
+            self.pacing.force = true;
+        }
+    }
+
     fn language(&self) -> Language {
         self.language.unwrap_or(Language::Ja)
     }

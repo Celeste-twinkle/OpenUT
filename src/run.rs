@@ -396,6 +396,12 @@ mod windows {
             crate::build_info::current().startup_line()
         ));
 
+        if options.integrated {
+            log.write(format_args!(
+                "{}",
+                crate::language::display_language().log_line()
+            ));
+        }
         log.write(format_args!("OpenUT を起動します。"));
         let (config, warning) = RunConfig::read(paths.config.as_deref());
         let (watch_config, _) = crate::config::WatchConfig::read(paths.config.as_deref());

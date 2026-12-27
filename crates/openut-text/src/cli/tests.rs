@@ -69,6 +69,12 @@ impl Repository {
         fs::write(self.0.join(TEXT_DIR).join(name), text).unwrap();
     }
 
+    fn write_page(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
     fn lock(&self) -> Option<String> {
         fs::read_to_string(self.0.join(TEXT_DIR).join(LOCK)).ok()
     }
@@ -83,6 +89,34 @@ impl Drop for Repository {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn guide_lists_only_translations_of_changed_japanese_pages() {
+    let repository = Repository::new();
+    const SETUP: &str = "<!-- source: docs/guide/setup.md sha256:e7b2aae2805b -->";
+    repository.write_page("docs/guide/setup.md", "# 設定\n");
+    repository.write_page("docs/guide/en/setup.md", &format!("{SETUP}\n# Setup\n"));
+    repository.write_page("docs/guide/ko/setup.md", &format!("{SETUP}\r\n# 설정\r\n"));
+    repository.write_page("docs/guide/en/other.md", &format!("# Other\n{SETUP}\n"));
+    repository.write_page("docs/guide/en/setup.txt", SETUP);
+    repository.write_page("README.md", "# はじめに\n");
+    repository.write_page(
+        "docs/guide/en/README.md",
+        "<!-- source: README.md sha256:228a6c60bf75 -->\n# Introduction\n",
+    );
+    repository.write_page("docs/guide/daily-use.md", "# 本文\r\n");
+    repository.write_page(
+        "docs/guide/en/daily-use.md",
+        "<!-- source: docs/guide/daily-use.md sha256:00d04a9b667c -->\n# Daily use\n",
+    );
+    assert_eq!(repository.run("guide").unwrap(), "");
+
+    repository.write_page("docs/guide/setup.md", "# 新しい設定\n");
+    assert_eq!(
+        repository.run("guide").unwrap(),
+        "docs/guide/en/setup.md\ndocs/guide/ko/setup.md\n"
+    );
 }
 
 #[test]

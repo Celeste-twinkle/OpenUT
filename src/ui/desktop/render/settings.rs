@@ -1,7 +1,8 @@
+mod language;
 pub(in crate::ui::desktop) mod release;
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use openut::config::{EstimateMode, NotifyConfig};
+use openut::config::{EstimateMode, NotifyConfig, UiLanguage};
 use openut::language::Language;
 use openut::text::{common, settings};
 
@@ -15,6 +16,8 @@ use crate::ui::view::settings::{
 #[derive(Clone, Copy)]
 pub(in crate::ui::desktop) struct SettingsView<'a> {
     pub(in crate::ui::desktop) language: Language,
+    pub(in crate::ui::desktop) selected_language: UiLanguage,
+    pub(in crate::ui::desktop) released_languages: &'a [Language],
     pub(in crate::ui::desktop) version: &'a str,
     pub(in crate::ui::desktop) rows: &'a [SettingRow],
     pub(in crate::ui::desktop) frequency: Option<FrequencyView>,
@@ -23,6 +26,7 @@ pub(in crate::ui::desktop) struct SettingsView<'a> {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(in crate::ui::desktop) struct SettingsResponse {
     pub(in crate::ui::desktop) closed: bool,
+    pub(in crate::ui::desktop) display_language: Option<UiLanguage>,
     pub(in crate::ui::desktop) frequency: Option<u8>,
     pub(in crate::ui::desktop) estimate_mode: Option<EstimateMode>,
     pub(in crate::ui::desktop) action: Option<crate::ui::release::Action>,
@@ -36,8 +40,15 @@ pub(in crate::ui::desktop) fn settings(
     autostart: &mut bool,
 ) -> SettingsResponse {
     let language = view.language;
+    let has_language_row = view.released_languages.len() > 1;
+    let menu_active = ui.is_enabled()
+        && has_language_row
+        && state.page == SettingsPage::General
+        && state.language_menu.is_some();
+    let menu_input = language::MenuInput::read(ui, menu_active);
     let mut result = SettingsResponse {
-        closed: ui.is_enabled()
+        closed: !menu_active
+            && ui.is_enabled()
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)),
         ..Default::default()
     };
@@ -82,7 +93,7 @@ pub(in crate::ui::desktop) fn settings(
             ui.painter().circle_filled(point, 0.85, ink);
         }
         focus_ring(ui.painter(), back_rect, button.has_focus());
-        result.closed |= button.clicked();
+        result.closed |= !menu_active && button.clicked();
 
         ui.add_space(12.0);
         ui.horizontal_top(|ui| {
@@ -95,7 +106,7 @@ pub(in crate::ui::desktop) fn settings(
                         SettingsPage::Report => settings::report(language),
                         SettingsPage::Version => settings::version(language),
                     };
-                    if tab(ui, name, state.page == option) {
+                    if tab(ui, name, state.page == option) && !menu_active {
                         state.change_page(option);
                     }
                 }
@@ -104,8 +115,22 @@ pub(in crate::ui::desktop) fn settings(
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     match state.page {
                         SettingsPage::General => {
-                            (result.frequency, result.estimate_mode) =
-                                general_settings(ui, view, notify, autostart, state);
+                            if has_language_row {
+                                result.display_language =
+                                    language::row(ui, view, state, menu_input);
+                                ui.add_space(12.0);
+                            }
+                            (result.frequency, result.estimate_mode) = if menu_active {
+                                ui.scope(|ui| {
+                                    let opacity = ui.opacity();
+                                    ui.disable();
+                                    ui.set_opacity(opacity);
+                                    general_settings(ui, view, notify, autostart, state)
+                                })
+                                .inner
+                            } else {
+                                general_settings(ui, view, notify, autostart, state)
+                            };
                         }
                         SettingsPage::Version => {
                             result.action = release::version(ui, language, view.version, state);
@@ -291,7 +316,11 @@ fn frequency_controls(
         let response = ui
             .interact(rect, ids[index], Sense::CLICK)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let text = if hz == 50 { "50Hz" } else { "60Hz" };
+        let text = if hz == 50 {
+            settings::power_frequency_50(language)
+        } else {
+            settings::power_frequency_60(language)
+        };
         let active = hz == selected_hz;
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, text)
@@ -506,6 +535,8 @@ mod tests {
     ) -> SettingsView<'a> {
         SettingsView {
             language: JA,
+            selected_language: UiLanguage::Auto,
+            released_languages: &[JA],
             version,
             rows,
             frequency,
@@ -630,6 +661,200 @@ mod tests {
             .count()
     }
 
+    fn language_frame(
+        ctx: &egui::Context,
+        state: &mut SettingsState,
+        view: SettingsView<'_>,
+        events: Vec<egui::Event>,
+    ) -> (SettingsResponse, egui::FullOutput) {
+        let mut result = SettingsResponse::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1_000.0, 600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                result = settings(ui, view, state, &mut NotifyConfig::default(), &mut false);
+            },
+        );
+        output.textures_delta.clear();
+        (result, output)
+    }
+
+    fn combo_bounds(output: &egui::FullOutput) -> Rect {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(shape)
+                    if shape.rect.height() == 34.0 && shape.stroke == Stroke::new(1.0, IDLE) =>
+                {
+                    Some(shape.rect)
+                }
+                _ => None,
+            })
+            .expect("language control")
+    }
+
+    fn assert_combo_focus(output: &egui::FullOutput, bounds: Rect) {
+        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Rect(shape) if shape.rect == bounds.expand(2.0) && shape.stroke == Stroke::new(2.0, INK))));
+    }
+
+    #[test]
+    fn language_row_requires_two_released_languages_and_keeps_failures_under_the_row() {
+        for integrated in [false, true] {
+            let ctx = egui::Context::default();
+            let mut state = SettingsState {
+                language_font_failed: true,
+                save_error: Some(SettingRow::Language),
+                ..Default::default()
+            };
+            state.release.integrated = integrated;
+            let closed = view("0.1.0", general_rows(integrated, false, false), None);
+            let (_, hidden) = language_frame(&ctx, &mut state, closed, Vec::new());
+            assert_eq!(text_count(&hidden.shapes, settings::language(JA)), 0);
+            assert_eq!(
+                text_count(&hidden.shapes, settings::language_font_failed(JA)),
+                0
+            );
+            let (_, visible) = language_frame(
+                &ctx,
+                &mut state,
+                SettingsView {
+                    released_languages: &[JA, Language::En],
+                    ..closed
+                },
+                Vec::new(),
+            );
+            let shapes = &visible.shapes;
+            let first = cards(shapes)[0];
+            let label = text_rect(shapes, settings::language(JA));
+            let font_error = text_rect(shapes, settings::language_font_failed(JA));
+            let save_error = text_rect(shapes, common::save_failed(JA));
+            assert!(first.contains_rect(label));
+            assert!(first.contains_rect(font_error));
+            assert!(first.contains_rect(save_error));
+            assert!(label.bottom() < font_error.top() && font_error.bottom() < save_error.top());
+            assert!(first.bottom() < cards(shapes)[1].top());
+        }
+    }
+
+    #[test]
+    fn language_menu_handles_focus_keys_outside_click_and_selection() {
+        use egui::Key;
+
+        let ctx = egui::Context::default();
+        let mut state = SettingsState::default();
+        let choices = SettingsView {
+            released_languages: &Language::ALL,
+            ..view("0.1.0", general_rows(false, false, false), None)
+        };
+        let mut frame = |events| language_frame(&ctx, &mut state, choices, events);
+        let (_, output) = frame(Vec::new());
+        let bounds = combo_bounds(&output);
+        frame(pointer(bounds.center(), true));
+        frame(pointer(bounds.center(), false));
+        let (response, escaped) = frame(key(Key::Escape));
+        assert_eq!(response, SettingsResponse::default());
+        assert_combo_focus(&escaped, bounds);
+
+        frame(key(Key::ArrowDown));
+        let (response, tabbed) = frame(key(Key::Tab));
+        assert_eq!(response, SettingsResponse::default());
+        assert_combo_focus(&tabbed, bounds);
+
+        frame(key(Key::Enter));
+        frame(Vec::new());
+        // A click on another settings control only dismisses the menu.
+        let back = pos2(36.0, 36.0);
+        frame(pointer(back, true));
+        let (response, outside) = frame(pointer(back, false));
+        assert_eq!(response, SettingsResponse::default());
+        assert_combo_focus(&outside, bounds);
+
+        frame(key(Key::Space));
+        frame(key(Key::ArrowDown));
+        frame(key(Key::ArrowDown));
+        frame(key(Key::ArrowUp));
+        let (selected, output) = frame(key(Key::Enter));
+        assert_eq!(selected.display_language, Some(UiLanguage::Manual(JA)));
+        assert_combo_focus(&output, bounds);
+
+        frame(key(Key::ArrowDown));
+        frame(Vec::new());
+        let auto = pos2(bounds.center().x, bounds.bottom() + 4.0 + 4.0 + 16.0);
+        frame(pointer(auto, true));
+        let (same, output) = frame(pointer(auto, false));
+        assert_eq!(same, SettingsResponse::default());
+        assert_combo_focus(&output, bounds);
+
+        frame(key(Key::ArrowDown));
+        frame(Vec::new());
+        let english = auto + vec2(0.0, 64.0);
+        frame(pointer(english, true));
+        let (selected, output) = frame(pointer(english, false));
+        assert_eq!(
+            selected.display_language,
+            Some(UiLanguage::Manual(Language::En))
+        );
+        assert_combo_focus(&output, bounds);
+        assert!(frame(key(Key::Escape)).0.closed);
+    }
+
+    #[test]
+    fn language_image_choices_expose_native_names_and_manual_value_to_screen_readers() {
+        use egui::Role;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = SettingsState {
+            language_menu: Some(4),
+            ..Default::default()
+        };
+        let choices = SettingsView {
+            language: Language::En,
+            selected_language: UiLanguage::Manual(Language::ZhHant),
+            released_languages: &Language::ALL,
+            ..view("0.1.0", general_rows(false, false, false), None)
+        };
+        language_frame(&ctx, &mut state, choices, Vec::new());
+        let (_, output) = language_frame(&ctx, &mut state, choices, Vec::new());
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .expect("accessibility tree");
+        let combo = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| (node.role() == Role::ComboBox).then_some(node))
+            .expect("combo box");
+        assert_eq!(combo.label(), Some(settings::language(Language::En)));
+        assert_eq!(combo.value(), Some("繁體中文"));
+        let mut options: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::ListBoxOption)
+            .collect();
+        options.sort_by_key(|(_, node)| node.bounds().map(|bounds| bounds.y0 as i32));
+        let expected = [
+            settings::language_auto(Language::En),
+            "日本語",
+            "English",
+            "简体中文",
+            "繁體中文",
+            "한국어",
+        ];
+        assert_eq!(options.len(), expected.len());
+        for ((id, node), name) in options.into_iter().zip(expected) {
+            assert_eq!(node.label(), Some(name));
+            assert_eq!(node.is_selected(), Some(name == "繁體中文"));
+            assert_eq!(combo.active_descendant() == Some(*id), name == "繁體中文");
+        }
+        assert_eq!(text_count(&output.shapes, "繁體中文"), 0);
+    }
+
     fn frequency_frame(
         ctx: &egui::Context,
         width: f32,
@@ -662,6 +887,38 @@ mod tests {
         );
         output.textures_delta.clear();
         (result, output.shapes)
+    }
+
+    #[test]
+    fn english_frequency_choices_fit_their_segments() {
+        let ctx = egui::Context::default();
+        let row = Rect::from_min_size(Pos2::new(20.0, 20.0), vec2(400.0, 60.0));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1_000.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                frequency_controls(
+                    ui,
+                    Language::En,
+                    row,
+                    FrequencyView {
+                        hz: 50,
+                        pending: false,
+                    },
+                    false,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        let left = row.right() - 144.0;
+        let mid = left + 64.0;
+        let right = mid + 64.0;
+        let fifty = text_rect(&output.shapes, settings::power_frequency_50(Language::En));
+        let sixty = text_rect(&output.shapes, settings::power_frequency_60(Language::En));
+        assert!(left <= fifty.left() && fifty.right() <= mid);
+        assert!(mid <= sixty.left() && sixty.right() <= right);
     }
 
     #[test]

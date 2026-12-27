@@ -1,5 +1,7 @@
 //! Height bins and independent archives for each tracker fit. No I/O or clock.
 
+use std::collections::BTreeSet;
+
 use super::{Part, PartPrior, PriorError, PriorSnapshot, SubsetPrior};
 use crate::estimate::{FitBaseline, Params, fit::matching_fit_parts};
 
@@ -110,15 +112,7 @@ impl PriorArchive {
         updated.retain_fresh(at_unix_s, params);
         for prior in night {
             prior.validate()?;
-            let same_fit = updated
-                .groups
-                .iter()
-                .enumerate()
-                .filter(|(_, group)| {
-                    matching_fit_parts(&group.prior.fit, &prior.fit, params) == [true; 3]
-                })
-                .max_by_key(|(_, group)| group.last_used)
-                .map(|(index, _)| index);
+            let same_fit = updated.matching_group(prior, params);
             let mut new = same_fit.map_or_else(
                 || BinnedPrior {
                     fit: prior.fit.clone(),
@@ -147,6 +141,80 @@ impl PriorArchive {
         }
         updated.validate()?;
         Ok(updated)
+    }
+
+    /// Compare fits before merging, using the same rule for both writes and evaluation.
+    fn matching_group(&self, prior: &BinnedPrior, params: &Params) -> Option<usize> {
+        self.groups
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| {
+                matching_fit_parts(&group.prior.fit, &prior.fit, params) == [true; 3]
+            })
+            .max_by_key(|(_, group)| group.last_used)
+            .map(|(index, _)| index)
+    }
+
+    /// Fill only the requested missing parts for cyclic evaluation. Keep every
+    /// historical cohort and its fit and recency. An incompatible future fit
+    /// can use a free slot but never displaces a historical group.
+    pub fn add_fallbacks(
+        &mut self,
+        night: &[BinnedPrior],
+        missing: &BTreeSet<Part>,
+        params: &Params,
+    ) -> Result<(), PriorError> {
+        if !(600..=MAX_CAP).contains(&params.prior_bin_cap) {
+            return Err(PriorError);
+        }
+        self.validate()?;
+        for prior in night {
+            prior.validate()?;
+        }
+        // New groups are lower priority than historical groups. Insert in
+        // reverse order to keep the more recent of the fallback fits first
+        // when the archive is read (future nights arrive in reverse order).
+        for prior in night.iter().rev() {
+            let incoming = prior.bins.each_ref().map(|bin| PriorSnapshot {
+                parts: bin
+                    .parts
+                    .iter()
+                    .filter(|part| missing.contains(&part.part))
+                    .cloned()
+                    .collect(),
+            });
+            if incoming.iter().all(|bin| bin.parts.is_empty()) {
+                continue;
+            }
+            if let Some(index) = self.matching_group(prior, params) {
+                let saved = &mut self.groups[index].prior;
+                for (bin, mut incoming) in saved.bins.iter_mut().zip(incoming) {
+                    // Multiple fits from the same future night can match an
+                    // existing fit; use the newest available bin rather than
+                    // reweighting stats through a second fallback.
+                    incoming
+                        .parts
+                        .retain(|added| !bin.parts.iter().any(|old| old.part == added.part));
+                    merge_bin(bin, &incoming, params.prior_bin_cap);
+                }
+            } else if self.groups.len() < MAX_GROUPS {
+                let mut bins = std::array::from_fn(|_| PriorSnapshot::default());
+                for (bin, incoming) in bins.iter_mut().zip(&incoming) {
+                    merge_bin(bin, incoming, params.prior_bin_cap);
+                }
+                self.groups.insert(
+                    0,
+                    PriorGroup {
+                        last_used: 0,
+                        prior: BinnedPrior {
+                            fit: prior.fit.clone(),
+                            bins,
+                        },
+                    },
+                );
+            }
+        }
+        self.validate()
     }
 }
 

@@ -356,7 +356,10 @@ impl ReleaseDesktop {
                     ),
                     config_path: self.config.clone(),
                     tracker_names_path: paths.tracker_names,
-                    environment: self.environment.clone(),
+                    environment: Environment {
+                        display_language: openut::language::display_language(),
+                        ..self.environment.clone()
+                    },
                     known_values: self.known_values.clone(),
                     now_ms: SystemTime::now()
                         .duration_since(UNIX_EPOCH)

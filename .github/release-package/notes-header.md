@@ -18,7 +18,9 @@ OpenUT {manual_update_through} 以前をお使いの場合は、アプリ内か�
 
 OpenUT を使うあいだは VIVE Hub を終了してください。詳しくは [ユーザーガイド](https://github.com/Rytaryu/OpenUT/blob/v{version}/docs/guide/getting-started.md) をご覧ください。
 
+<!-- openut:changes ja -->
 {changelog}
+<!-- openut:changes end -->
 
 不具合が発生した場合は、設定の「問題の報告」から報告ファイルを作成し、[Issues](https://github.com/Rytaryu/OpenUT/issues) でご報告ください。報告ファイルは自動送信されません。位置などの記録を含むため、公開 Issue にそのまま添付しないでください。
 

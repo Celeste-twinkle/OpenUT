@@ -317,24 +317,88 @@ fn public_notes_are_plain_text_limited_without_splitting_unicode() {
     entry["body"] = json!("あ".repeat(501));
     let notice = select("0.1.0", vec![entry.clone()]).unwrap();
     assert_eq!(notice.page_url, RELEASES_PAGE);
-    assert_eq!(notice.notes.unwrap(), format!("{}…", "あ".repeat(500)));
+    assert_eq!(
+        notice.notes.unwrap().for_language(Language::Ja),
+        format!("{}…", "あ".repeat(500))
+    );
     entry["body"] = json!((0..11).map(|_| "line").collect::<Vec<_>>().join("\n"));
     assert_eq!(
         select("0.1.0", vec![entry.clone()])
             .unwrap()
             .notes
             .unwrap()
+            .for_language(Language::Ja)
             .lines()
             .count(),
         10
     );
     entry["body"] = json!("## title\n[link](https://example.invalid)\u{0}\ttext");
     assert_eq!(
-        select("0.1.0", vec![entry.clone()]).unwrap().notes.unwrap(),
+        select("0.1.0", vec![entry.clone()])
+            .unwrap()
+            .notes
+            .unwrap()
+            .for_language(Language::Ja),
         "## title\n[link](https://example.invalid)text"
     );
     entry["body"] = Value::Null;
     assert!(select("0.1.0", vec![entry]).unwrap().notes.is_none());
+}
+
+#[test]
+fn update_notes_follow_the_display_language_with_english_then_japanese_fallback() {
+    let mut entry = release("0.2.0");
+    entry["body"] = json!(
+        "Update instructions\r\n\
+         <!-- openut:changes ja -->\r\n変更点\r\n<!-- openut:changes end -->\r\n\
+         <!-- openut:changes en -->\r\nChanges\r\n<!-- openut:changes end -->\r\n\
+         <!-- openut:changes ko -->\r\n변경 사항\r\n<!-- openut:changes end -->"
+    );
+    let notes = select("0.1.0", vec![entry]).unwrap().notes.unwrap();
+    assert_eq!(notes.for_language(Language::Ja), "変更点");
+    assert_eq!(notes.for_language(Language::Ko), "변경 사항");
+    assert_eq!(notes.for_language(Language::ZhHant), "Changes");
+    assert_eq!(notes.for_language(Language::En), "Changes");
+
+    let japanese = ReleaseNotes::from_body(
+        "<!-- openut:changes ja -->\n変更点\n<!-- openut:changes end -->\n\
+         <!-- openut:changes en -->\n\n<!-- openut:changes end -->",
+    );
+    assert_eq!(japanese.for_language(Language::En), "変更点");
+    assert_eq!(japanese.for_language(Language::Ko), "変更点");
+}
+
+#[test]
+fn update_notes_keep_the_legacy_excerpt_without_complete_markers() {
+    for body in [
+        "",
+        "No markers\n本文",
+        "Instructions\n<!-- openut:changes en -->\nUnclosed",
+        "<!-- openut:changes ja -->\n変更点\n<!-- openut:changes end -->\n\
+         <!-- openut:changes en -->\nUnclosed",
+    ] {
+        let notes = ReleaseNotes::from_body(body);
+        assert_eq!(notes.for_language(Language::Ja), body);
+        assert_eq!(notes.for_language(Language::En), body);
+    }
+}
+
+#[test]
+fn localized_notes_use_the_same_line_and_unicode_limits() {
+    let en = (0..11).map(|_| "Change").collect::<Vec<_>>().join("\n");
+    let ja = "字".repeat(501);
+    let notes = ReleaseNotes::from_body(&format!(
+        "<!-- openut:changes en -->\n{en}\n<!-- openut:changes end -->\n\
+         <!-- openut:changes ja -->\n{ja}\n<!-- openut:changes end -->"
+    ));
+    assert_eq!(
+        notes.for_language(Language::En),
+        format!("{}Change…", "Change\n".repeat(9))
+    );
+    assert_eq!(
+        notes.for_language(Language::Ja),
+        format!("{}…", "字".repeat(500))
+    );
 }
 
 #[test]

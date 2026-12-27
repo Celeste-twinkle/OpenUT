@@ -222,12 +222,15 @@ pub struct Environment {
     pub hub_running: Option<bool>,
     pub dongle_found: bool,
     pub tracker_firmware: Vec<Option<String>>,
+    pub display_language: crate::language::DisplayLanguage,
 }
 
 impl Environment {
     pub fn text(&self, config: Option<&str>) -> String {
         let yes_no = |value| if value { "あり" } else { "なし" };
         let mut text = crate::build_info::current().environment_header();
+        text.push_str(&self.display_language.log_line());
+        text.push('\n');
         let windows = self.windows_version.as_deref().filter(|text| {
             !text.is_empty()
                 && text.len() <= 80
@@ -383,6 +386,10 @@ pub fn config_summary(source: &str) -> String {
     let mut result = String::new();
     let mut unknown = 0;
     for (key, value) in leaves {
+        // The effective display language has its own line above the settings.
+        if key == "ui.language" {
+            continue;
+        }
         let Some(kind) = setting_kind(&key) else {
             unknown += 1;
             continue;

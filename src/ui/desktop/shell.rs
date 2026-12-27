@@ -136,6 +136,7 @@ struct WindowApp<F> {
 
 impl<F: FnMut(&mut egui::Ui, u32)> eframe::App for WindowApp<F> {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        super::display_language::begin_frame(ui.ctx());
         let openings = {
             let window = self.window.state.borrow();
             window.visible().then_some(window.openings)
@@ -431,17 +432,26 @@ pub(super) fn run_until(
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
 ) -> Result<End, AppFailure> {
-    run_inner(title, viewport, draw, refresh, finished, None, None).result
+    run_inner(title, viewport, draw, refresh, finished, None, (None, None)).result
 }
 
 pub(super) fn run_report(
     title: &str,
     viewport: egui::ViewportBuilder,
+    fonts: egui::FontDefinitions,
     draw: impl FnMut(&mut egui::Ui, u32) + 'static,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     instance: Option<&openut::single_instance::DesktopGuard>,
 ) -> crate::ui::exit::ShellOutcome {
-    run_inner(title, viewport, draw, refresh, None, None, instance)
+    run_inner(
+        title,
+        viewport,
+        draw,
+        refresh,
+        None,
+        None,
+        (instance, Some(fonts)),
+    )
 }
 
 pub(super) fn run_trial_until(
@@ -450,7 +460,7 @@ pub(super) fn run_trial_until(
     draw: impl FnMut(&mut egui::Ui, u32) + 'static,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
-    trial: TrialHooks,
+    (trial, fonts): (TrialHooks, egui::FontDefinitions),
     instance: Option<&openut::single_instance::DesktopGuard>,
 ) -> crate::ui::exit::ShellOutcome {
     run_inner(
@@ -460,9 +470,14 @@ pub(super) fn run_trial_until(
         refresh,
         finished,
         Some(trial),
-        instance,
+        (instance, Some(fonts)),
     )
 }
+
+type Startup<'a> = (
+    Option<&'a openut::single_instance::DesktopGuard>,
+    Option<egui::FontDefinitions>,
+);
 
 fn run_inner(
     title: &str,
@@ -471,7 +486,7 @@ fn run_inner(
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
     trial: Option<TrialHooks>,
-    instance: Option<&openut::single_instance::DesktopGuard>,
+    startup: Startup<'_>,
 ) -> crate::ui::exit::ShellOutcome {
     crate::ui::exit::capture_shell(|state| {
         run_inner_result(
@@ -480,7 +495,7 @@ fn run_inner(
             draw,
             refresh,
             finished,
-            (trial, instance),
+            (trial, startup),
             state,
         )
     })
@@ -492,15 +507,14 @@ fn run_inner_result(
     draw: impl FnMut(&mut egui::Ui, u32) + 'static,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
-    runtime: (
-        Option<TrialHooks>,
-        Option<&openut::single_instance::DesktopGuard>,
-    ),
+    (trial, (instance, initial_fonts)): (Option<TrialHooks>, Startup<'_>),
     state: &mut openut::early_error::DesktopState,
 ) -> Result<End, AppFailure> {
-    let (trial, instance) = runtime;
     let activation = openut::restart::foreground::startup();
-    let font_definitions = fonts::load_for(openut::language::current())?;
+    let font_definitions = match initial_fonts {
+        Some(fonts) => fonts,
+        None => fonts::load_for(openut::language::current())?,
+    };
     let mut event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(|error| AppFailure::WindowDisplay {

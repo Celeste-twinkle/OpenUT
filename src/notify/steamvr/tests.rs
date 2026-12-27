@@ -685,3 +685,35 @@ fn a_rejected_layer_setting_is_reported_once_and_the_notice_still_shows() {
         ["VR 内の通知をほかの画面より手前に表示する設定ができませんでした（order rejected）。"]
     );
 }
+
+#[test]
+fn language_redraw_only_replaces_the_image_and_does_not_extend_a_notice() {
+    let mut overlay = NoticeOverlay::new(SHOW_FOR);
+    let vr = FakeClient::default();
+    vr.connect(7);
+    let now = Instant::now();
+    overlay.push(&battery(18));
+    show(&mut overlay, &vr, now);
+    assert_eq!(overlay.visible.as_ref().unwrap().shown_at, now);
+    let _ = vr.take_commands();
+
+    overlay.redraw = true;
+    let switch = now + Duration::from_secs(4);
+    overlay
+        .update(&vr, switch, |image| {
+            let (jp, _) = image.text.phrases(Language::Ja);
+            let (en, _) = image.text.phrases(Language::En);
+            assert_ne!(jp, en);
+            draw(image)
+        })
+        .unwrap();
+    tick(&mut overlay, &vr, switch);
+    assert_eq!(vr.take_commands(), vec![image(2, 18)]);
+    assert_eq!(overlay.epoch, Some(7));
+    assert_eq!(overlay.visible.as_ref().unwrap().shown_at, now);
+    tick(&mut overlay, &vr, now + SHOW_FOR);
+    assert_eq!(
+        vr.take_commands(),
+        vec![OverlayCommand::Hide { handle: HANDLE }]
+    );
+}

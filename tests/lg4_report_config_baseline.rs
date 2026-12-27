@@ -9,8 +9,9 @@ use openut::calib_flow::CalibrationFailure;
 use openut::config::{NotifyConfig, WatchConfig};
 use openut::language::Language;
 use openut::report::{
-    AttemptOmission, AttemptSummary, Entry, Omission, PreparedBundle, RecordingSummary,
+    AttemptOmission, AttemptSummary, Entry, Omission, PreparedBundle, RecordingSummary, utc_stamp,
 };
+use openut::text::report;
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_796_515_200_123;
@@ -202,9 +203,10 @@ fn every_non_japanese_report_and_config_comment_uses_english() -> io::Result<()>
     let japanese_configs = config_outputs(Language::Ja)?;
     let english_readmes = readmes(Language::En);
     let english_configs = config_outputs(Language::En)?;
+    let header = report::header(Language::En, utc_stamp(NOW, true));
     for case in &english_readmes {
         let text = case["text"].as_str().unwrap();
-        assert!(text.starts_with("OpenUT problem report\nCreated (UTC): "));
+        assert!(text.starts_with(&header));
         assert!(
             !text
                 .chars()
@@ -214,9 +216,7 @@ fn every_non_japanese_report_and_config_comment_uses_english() -> io::Result<()>
     for (japanese, english) in japanese_configs.iter().zip(&english_configs) {
         let japanese = japanese["text"].as_str().unwrap();
         let english = english["text"].as_str().unwrap();
-        assert!(english.starts_with(
-            "# OpenUT settings. Comments are removed when OpenUT rewrites this file.\n\n"
-        ));
+        assert!(english.starts_with(&format!("{}\n\n", report::config_comment(Language::En))));
         assert_eq!(
             japanese.split_once('\n').unwrap().1,
             english.split_once('\n').unwrap().1
@@ -248,20 +248,30 @@ fn english_report_counts_use_singular_only_for_one() {
             .attempt_omissions
             .insert(AttemptOmission::Size, count);
         let text = bundle.readme(Language::En);
-        let line = if count == 1 { "line" } else { "lines" };
-        let file = if count == 1 { "file" } else { "files" };
-        if count > 0 {
-            assert!(text.contains(&format!(
-                "Removed {count} {line} from the start of the application log.\n"
-            )));
-        } else {
-            assert!(!text.contains("from the start of the application log."));
+        let has_line = |expected: &str| text.lines().any(|line| line == expected);
+        match count {
+            0 => {
+                assert!(!has_line(&report::omitted_log_lines_one(Language::En, 0)));
+                assert!(!has_line(&report::omitted_log_lines_many(Language::En, 0)));
+            }
+            1 => assert!(has_line(&report::omitted_log_lines_one(Language::En, 1))),
+            _ => assert!(has_line(&report::omitted_log_lines_many(
+                Language::En,
+                count
+            ))),
         }
-        assert!(text.contains(&format!(
-            "Removed {count} {line} from the start of dongle/synthetic.jsonl.\n"
-        )));
-        assert!(text.contains(&format!(
-            "Excluded {count} {file} from calibration-attempts/ (size limit)\n"
-        )));
+        let recording_line = if count == 1 {
+            report::recording_omitted_one(Language::En, "dongle/synthetic.jsonl", count)
+        } else {
+            report::recording_omitted_many(Language::En, "dongle/synthetic.jsonl", count)
+        };
+        let reason = report::omit_size(Language::En);
+        let attempt_line = if count == 1 {
+            report::attempt_omitted_one(Language::En, count, reason)
+        } else {
+            report::attempt_omitted_many(Language::En, count, reason)
+        };
+        assert!(has_line(&recording_line));
+        assert!(has_line(&attempt_line));
     }
 }
