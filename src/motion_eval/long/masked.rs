@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
 use openut_space::estimate::{
-    EstimateOutput, Estimator, Phase, PriorSnapshot, Reason, Reference, Standby, StandbyMethod,
+    EstimateOutput, Estimator, Phase, Reason, Reference, Standby, StandbyMethod,
 };
 use openut_space::{Quat, Vec3};
 
 use crate::motion_record::{ReadError, Row};
 
+use super::super::prior::Input;
 use super::super::replay::{Context, Converted, Key, Learning, exceeds, new_estimator, quantize_q};
 use super::super::select::pose_flags;
 use super::super::{Options, Variant};
@@ -460,7 +461,7 @@ pub(super) fn replay(
     path: &Path,
     options: &Options,
     variant: &Variant,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     plan: &NightPlan,
     observe: &mut impl FnMut(Seen<'_>),
 ) -> Result<Vec<RunResult>, ReadError> {
@@ -471,7 +472,7 @@ pub(super) fn replay_detailed(
     path: &Path,
     options: &Options,
     variant: &Variant,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     plan: &NightPlan,
     observe: &mut impl FnMut(Seen<'_>),
 ) -> Result<Replay, ReadError> {

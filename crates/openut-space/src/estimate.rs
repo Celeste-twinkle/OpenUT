@@ -25,7 +25,8 @@ pub use mix::MixDiagnostics;
 pub use params::{ParameterError, Params};
 pub use parts::{PartEvent, PartEventKind, PartStatus};
 pub use prior::{
-    Part, PartPrior, PriorError, PriorEvent, PriorSnapshot, PriorState, PriorStatus, SubsetPrior,
+    BinnedPrior, Part, PartPrior, PriorArchive, PriorError, PriorEvent, PriorGroup, PriorSnapshot,
+    PriorState, PriorStatus, SubsetPrior,
 };
 pub use ridge::{RidgeLearned, RidgeScoreObservation, RidgeStatus, RidgeSubsetStatus};
 pub use swaps::{ModelSwapCounter, ModelSwaps};

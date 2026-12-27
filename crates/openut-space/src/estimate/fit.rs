@@ -169,6 +169,25 @@ fn turn(vector: Vec3, axis: Vec3, degrees: f64) -> Vec3 {
     vector * c + axis.cross(vector) * s + axis * (axis.dot(vector) * (1.0 - c))
 }
 
+/// Compare complete sets, correcting for the common turn of the head. A part
+/// whose standing heights cannot be compared does not identify a stored fit.
+pub(super) fn matching_fit_parts(
+    before: &[FitBaseline; 3],
+    now: &[FitBaseline; 3],
+    params: &Params,
+) -> [bool; 3] {
+    let mut differences = std::array::from_fn::<_, 3, _>(|i| yaw(&before[i], &now[i]));
+    differences.sort_by(f64::total_cmp);
+    std::array::from_fn(|i| {
+        if (before[i].hmd_height_m - now[i].hmd_height_m).abs() > 0.05 + 1e-12 {
+            return false;
+        }
+        let mut adjusted = now[i].clone();
+        adjusted.forward = turn(adjusted.forward, adjusted.up, -differences[1]);
+        before[i].matches(&adjusted, [Part::Torso, Part::Left, Part::Right][i], params)
+    })
+}
+
 fn aggregate(samples: &VecDeque<FitBaseline>) -> FitBaseline {
     let component = |f: fn(&FitBaseline) -> Vec3| {
         unit(Vec3::new(
@@ -338,6 +357,13 @@ impl FitWatch {
                 .map(|part| Some((*part, self.parts.get(part)?.baseline.clone()?)))
                 .collect::<Option<_>>()?,
         })
+    }
+    pub(super) fn fit_set(&self) -> Option<[FitBaseline; 3]> {
+        Some([
+            self.parts.get(&Part::Torso)?.baseline.clone()?,
+            self.parts.get(&Part::Left)?.baseline.clone()?,
+            self.parts.get(&Part::Right)?.baseline.clone()?,
+        ])
     }
     pub(super) fn mismatches(&self, old: &FitSignature, target: Part, params: &Params) -> bool {
         let differences: Option<Vec<_>> = [Part::Torso, Part::Left, Part::Right]

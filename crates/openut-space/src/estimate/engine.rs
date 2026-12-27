@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use super::learning::{
     LearningRuleStatistics, ModelCheck, ResumeWatch, TorsoDistance, WrongResume,
@@ -6,12 +7,13 @@ use super::learning::{
 use super::mix::{self, Anchor};
 use super::model::{self, Observation, Pair};
 use super::parts::Parts;
+use super::prior::{PriorChoices, SelectedFit, record_binned_prior};
 use super::ridge::{self, Candidate, Frame, Ridge};
 use super::{
-    EstimateOutput, Event, EventKind, Gate, Method, Offset, Params, Part, PartEvent, PartEventKind,
-    PartStatus, Phase, PriorError, PriorEvent, PriorSnapshot, PriorStatus, Reason, Reference,
-    ReferenceId, RidgeLearned, RidgeStatus, RoleRestart, TrackerSample, base_status, finite,
-    seconds,
+    BinnedPrior, EstimateOutput, Event, EventKind, Gate, Method, Offset, Params, Part, PartEvent,
+    PartEventKind, PartStatus, Phase, PriorArchive, PriorError, PriorEvent, PriorSnapshot,
+    PriorStatus, Reason, Reference, ReferenceId, RidgeLearned, RidgeStatus, RoleRestart,
+    TrackerSample, base_status, finite, seconds,
 };
 use crate::{Quat, Vec3};
 
@@ -280,6 +282,9 @@ pub struct Estimator {
     part_events: Vec<PartEvent>,
     prior: PriorSnapshot,
     original_prior: PriorSnapshot,
+    prior_choices: Option<Arc<PriorChoices>>,
+    selected_fit: Option<Option<SelectedFit>>,
+    used_prior_groups: Vec<usize>,
     prior_events: Vec<PriorEvent>,
     role_restarts: Vec<RoleRestart>,
     floor: Option<f64>,
@@ -364,9 +369,36 @@ impl Estimator {
     /// before learning, and never replace it with this session's saved values.
     pub fn set_prior(&mut self, snapshot: PriorSnapshot) -> Result<(), PriorError> {
         snapshot.validate()?;
+        self.prior_choices = None;
+        self.selected_fit = None;
+        self.used_prior_groups.clear();
         if self.params.fit_watch == 1.0 {
             self.original_prior = snapshot.clone();
         }
+        self.install_prior(snapshot);
+        Ok(())
+    }
+
+    /// Prepare all bounded groups once before tracking. An older unbinned file
+    /// is still usable until the first version-three group has been saved.
+    pub fn set_prior_archive(
+        &mut self,
+        legacy: PriorSnapshot,
+        archive: PriorArchive,
+    ) -> Result<(), PriorError> {
+        archive.validate()?;
+        legacy.validate()?;
+        let choices = PriorChoices::new(archive);
+        if let Some(startup) = choices.startup() {
+            self.set_prior(startup.clone())?;
+            self.prior_choices = Some(Arc::new(choices));
+        } else {
+            self.set_prior(legacy)?;
+        }
+        Ok(())
+    }
+
+    fn install_prior(&mut self, snapshot: PriorSnapshot) {
         self.prior = snapshot;
         let status = self.parts.status();
         for (&dev, tracker) in &mut self.trackers {
@@ -385,13 +417,18 @@ impl Estimator {
                 tracker.ridge_active = None;
             }
         }
-        Ok(())
     }
     /// Copy only qualifying parts, in canonical anatomical order. The caller
     /// owns serialization, timestamps, and preservation of older disk records.
     pub fn prior_snapshot(&self) -> PriorSnapshot {
         if self.method != Method::Ridge {
             return PriorSnapshot::default();
+        }
+        if self.params.prior_form == 2 {
+            return self
+                .binned_prior_snapshot()
+                .last()
+                .map_or_else(PriorSnapshot::default, BinnedPrior::collapsed);
         }
         let mut parts: Vec<_> = self
             .trackers
@@ -400,6 +437,72 @@ impl Estimator {
             .collect();
         parts.sort_by_key(|p| p.part);
         PriorSnapshot { parts }
+    }
+
+    /// Copy only qualified, confirmed height bins from this session.
+    pub fn binned_prior_snapshot(&self) -> Vec<BinnedPrior> {
+        if self.method != Method::Ridge || self.params.prior_form != 2 {
+            return Vec::new();
+        }
+        let mut night = Vec::new();
+        for ridge in self
+            .trackers
+            .values()
+            .filter_map(|tracker| tracker.ridge.as_ref())
+        {
+            for cohort in ridge.binned_prior_snapshot(&self.params) {
+                record_binned_prior(&mut night, cohort, &self.params);
+            }
+        }
+        night
+    }
+
+    /// Signatures of startup groups selected this night, independent of whether
+    /// enough new observations have been confirmed to update their sums.
+    pub fn used_prior_fits(&self) -> Vec<[super::FitBaseline; 3]> {
+        let Some(choices) = &self.prior_choices else {
+            return Vec::new();
+        };
+        self.used_prior_groups
+            .iter()
+            .filter_map(|&index| choices.fit(index).cloned())
+            .collect()
+    }
+
+    fn mark_prior_used(used: &mut Vec<usize>, index: usize) {
+        used.retain(|&previous| previous != index);
+        used.push(index);
+    }
+
+    fn select_prior_fit(&mut self, refitted: bool) {
+        let Some(choices) = &self.prior_choices else {
+            return;
+        };
+        let Some(fit) = self.fit.fit_set() else {
+            return;
+        };
+        let (chosen, snapshot) = choices.select(&fit, &self.params).map_or_else(
+            || (None, PriorSnapshot::default()),
+            |(index, snapshot)| (Some(index), snapshot),
+        );
+        if !refitted && self.selected_fit == Some(chosen) {
+            return;
+        }
+        self.selected_fit = Some(chosen);
+        if self.params.prior == 1.0
+            && let Some((index, _)) = chosen
+        {
+            Self::mark_prior_used(&mut self.used_prior_groups, index);
+        }
+        if !refitted && self.prior == snapshot {
+            // The startup group can already have passed its numerical check.
+            // Keep those coefficients when the standing fit confirms it.
+            return;
+        }
+        self.install_prior(snapshot);
+        for tracker in self.trackers.values_mut() {
+            tracker.mix.active = None;
+        }
     }
     pub fn prior_status(&self, dev: u32) -> PriorStatus {
         self.trackers
@@ -514,6 +617,7 @@ impl Estimator {
             self.part_event(event, previous);
             if self.params.fit_watch == 1.0 {
                 self.prior = self.original_prior.clone();
+                self.selected_fit = None;
             }
         }
     }
@@ -565,9 +669,11 @@ impl Estimator {
                 &self.params,
             );
             let compare = !changes.is_empty();
+            let mut refitted = false;
             for (part, kind) in changes {
                 let refit = kind == super::FitEventKind::Refit;
                 if refit {
+                    refitted = true;
                     self.prior.parts.retain(|prior| prior.part != part);
                     for prior in &mut self.prior.parts {
                         prior.subsets.retain(|s| !s.references.contains(&part));
@@ -583,10 +689,17 @@ impl Estimator {
                     }
                 }
             }
+            if compare && self.prior_choices.is_some() {
+                self.select_prior_fit(refitted);
+            }
             if self.fit.checked(sample.at_us) {
                 for tracker in self.trackers.values_mut() {
                     if let Some(ridge) = &mut tracker.ridge {
-                        let rejected = ridge.fit_update(&self.fit, &self.params, compare);
+                        let rejected = ridge.fit_update(
+                            &self.fit,
+                            &self.params,
+                            compare && self.prior_choices.is_none(),
+                        );
                         if let Some(part) = ridge.prior_status().part {
                             if let Some(source) =
                                 self.prior.parts.iter_mut().find(|p| p.part == part)
@@ -2018,6 +2131,9 @@ impl Estimator {
             if let Some((accepted, error_m)) = ridge.take_prior_result()
                 && let Some(part) = ridge.prior_status().part
             {
+                if accepted && self.prior_choices.is_some() && self.selected_fit.is_none() {
+                    Self::mark_prior_used(&mut self.used_prior_groups, 0);
+                }
                 if self.params.prior_early == 1.0 && !accepted {
                     rules.removed_priors = rules.removed_priors.saturating_add(1);
                 }

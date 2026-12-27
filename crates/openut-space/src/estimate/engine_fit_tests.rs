@@ -1,5 +1,59 @@
 use super::*;
 
+#[test]
+fn archive_use_order_touches_the_most_recently_used_fit_last() {
+    let mut used = Vec::new();
+    for index in [0, 2, 1, 2, 0] {
+        Estimator::mark_prior_used(&mut used, index);
+    }
+    assert_eq!(used, [1, 2, 0]);
+}
+
+#[test]
+fn replay_switches_from_the_latest_fit_and_reinstalls_it_if_refit_cleared_its_models() {
+    fn replay(changed: Option<Part>, prior: PriorArchive) -> Estimator {
+        let mut engine = estimator(true);
+        engine.params.prior_form = 2;
+        engine.params.prior_min_samples = 5;
+        engine.params.ridge_ready_samples = 1;
+        engine.params.sample_hz = 1.0;
+        engine.params.part_votes = 1;
+        engine.params.fit_gap_s = 1.0;
+        engine
+            .set_prior_archive(PriorSnapshot::default(), prior)
+            .unwrap();
+        for tick in 0..250 {
+            let (samples, refs) = body(tick, false, changed, false);
+            for sample in samples {
+                engine.step(sample, &refs);
+            }
+        }
+        engine
+    }
+
+    let chest = replay(None, PriorArchive::default()).binned_prior_snapshot();
+    assert_eq!(chest.len(), 1);
+    let waist = replay(Some(Part::Torso), PriorArchive::default()).binned_prior_snapshot();
+    assert_eq!(waist.len(), 1);
+    let params = Params::default();
+    let archive = PriorArchive::default()
+        .merged(&chest, 1, &params)
+        .unwrap()
+        .merged(&waist, 2, &params)
+        .unwrap();
+    let mut session = replay(None, archive);
+    let expected = chest[0].collapsed();
+    assert_eq!(session.prior, expected);
+    assert_eq!(session.selected_fit, Some(Some((1, [true; 3]))));
+    assert_eq!(session.used_prior_fits().last(), Some(&chest[0].fit));
+
+    // Changing a fit invalidates coefficients even when the recomputed fit
+    // selects the same archived group. Its eligible subsets must be installed.
+    session.prior.parts.clear();
+    session.select_prior_fit(true);
+    assert_eq!(session.prior, expected);
+}
+
 fn estimator(enabled: bool) -> Estimator {
     let params = Params {
         fit_watch: f64::from(enabled),

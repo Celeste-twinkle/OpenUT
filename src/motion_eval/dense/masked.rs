@@ -3,14 +3,13 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use openut_space::estimate::{
-    EstimateOutput, Estimator, Gate, Method, PriorSnapshot, Reference, TrackerSample,
-};
+use openut_space::estimate::{EstimateOutput, Estimator, Gate, Method, Reference, TrackerSample};
 
 use crate::motion_record::{ReadError, Row};
 
 use super::super::comparison::IntervalSample;
 use super::super::long::CELL;
+use super::super::prior::Input;
 use super::super::replay::{Context, Converted, Key, Learning, Loss, exceeds, new_estimator};
 use super::super::{Options, Variant};
 use super::plan::RunPlan;
@@ -176,7 +175,7 @@ pub(super) fn replay(
     path: &Path,
     options: &Options,
     variant: &Variant,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     runs: &[RunPlan],
     observe: &mut impl FnMut(Seen<'_>),
 ) -> Result<Vec<Vec<Vec<Measured>>>, ReadError> {
@@ -187,7 +186,7 @@ pub(super) fn replay_detailed(
     path: &Path,
     options: &Options,
     variant: &Variant,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     runs: &[RunPlan],
     observe: &mut impl FnMut(Seen<'_>),
 ) -> Result<Replay, ReadError> {

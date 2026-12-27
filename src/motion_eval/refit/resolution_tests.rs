@@ -506,7 +506,10 @@ fn prior_construction_uses_each_nights_transform_and_swap_renames_fit_context() 
     // The production --prior path uses the same fixed night-specific inputs.
     options.prior = Some(super::super::PriorMode::Chain);
     let planned = super::super::prior::nights(&options, &[variant]).unwrap();
-    assert_eq!(planned[0].as_ref().unwrap()[1], records[0]);
+    assert_eq!(
+        planned[0].as_ref().unwrap()[1],
+        super::super::prior::Input::Legacy(records[0].clone())
+    );
     let swapped = super::super::prior::inputs(&records, super::super::PriorMode::Chain, true);
     let right = swapped[1]
         .parts

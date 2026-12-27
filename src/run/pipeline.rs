@@ -341,7 +341,7 @@ pub struct Pipeline {
     /// Model changes counted by estimators which have since been replaced.
     replaced_model_swaps: u64,
     estimate_prior: Option<super::estimate_prior::EstimatePrior>,
-    startup_prior: openut_space::estimate::PriorSnapshot,
+    startup_prior: super::estimate_prior::PriorStartup,
 }
 
 impl Pipeline {
@@ -411,7 +411,7 @@ impl Pipeline {
             repeated_starts: BTreeSet::new(),
             replaced_model_swaps: 0,
             estimate_prior: None,
-            startup_prior: openut_space::estimate::PriorSnapshot::default(),
+            startup_prior: super::estimate_prior::PriorStartup::default(),
         }
     }
 
@@ -426,22 +426,56 @@ impl Pipeline {
         }
         self.estimate_settings = settings;
         self.estimate = (settings.mode == crate::config::EstimateMode::Estimate)
-            .then(|| super::estimate::RuntimeEstimate::new(settings));
+            .then(|| self.new_estimate(settings));
         self.apply_startup_prior();
         self
     }
 
     /// Attach data read before creating the runtime, never reopening its file.
-    #[cfg(any(windows, test))]
+    #[cfg(test)]
     pub(super) fn with_estimate_prior(
-        mut self,
+        self,
         store: super::estimate_prior::EstimatePrior,
         prior: Option<openut_space::estimate::PriorSnapshot>,
     ) -> Self {
+        self.with_prior_startup(
+            store,
+            super::estimate_prior::PriorStartup {
+                legacy: prior,
+                ..super::estimate_prior::PriorStartup::default()
+            },
+        )
+    }
+
+    #[cfg(any(windows, test))]
+    pub(super) fn with_prior_startup(
+        mut self,
+        store: super::estimate_prior::EstimatePrior,
+        startup: super::estimate_prior::PriorStartup,
+    ) -> Self {
+        let explicit_params = store.params().is_some();
         self.estimate_prior = Some(store);
-        self.startup_prior = prior.unwrap_or_default();
+        self.startup_prior = startup;
+        if explicit_params {
+            let settings = self.estimate_settings;
+            return self.with_estimation(settings);
+        }
         self.apply_startup_prior();
         self
+    }
+
+    fn new_estimate(
+        &self,
+        settings: crate::config::EstimateSettings,
+    ) -> super::estimate::RuntimeEstimate {
+        match self
+            .estimate_prior
+            .as_ref()
+            .and_then(super::estimate_prior::EstimatePrior::params)
+        {
+            Some(params) => super::estimate::RuntimeEstimate::with_params(settings, params.clone()),
+            None => super::estimate::RuntimeEstimate::new(settings),
+        }
     }
 
     fn prior_enabled(&self) -> bool {
@@ -454,7 +488,16 @@ impl Pipeline {
         if self.prior_enabled()
             && let Some(estimate) = &mut self.estimate
         {
-            estimate.set_prior(self.startup_prior.clone());
+            let legacy = self.startup_prior.legacy.clone().unwrap_or_default();
+            if self
+                .estimate_prior
+                .as_ref()
+                .is_some_and(super::estimate_prior::EstimatePrior::uses_archive)
+            {
+                estimate.set_prior_archive(legacy, self.startup_prior.archive.clone());
+            } else {
+                estimate.set_prior(legacy);
+            }
         }
     }
 
@@ -486,7 +529,7 @@ impl Pipeline {
                 self.estimate = None;
             }
             crate::config::EstimateMode::Estimate => {
-                let mut estimate = super::estimate::RuntimeEstimate::new(self.estimate_settings);
+                let mut estimate = self.new_estimate(self.estimate_settings);
                 estimate.calibrated(self.calibration_present, at_us);
                 for (dev, device) in self.devices.iter_mut().enumerate() {
                     if let Some(pose) = device.last_delivered {
@@ -577,31 +620,43 @@ impl Pipeline {
             && store.due(at)
             && let Some(estimate) = &self.estimate
         {
-            store.snapshot(at, estimate.prior_snapshot());
+            if store.uses_archive() {
+                store.snapshot_binned(
+                    at,
+                    estimate.binned_prior_snapshot(),
+                    estimate.used_prior_fits(),
+                );
+            } else {
+                store.snapshot(at, estimate.prior_snapshot());
+            }
         }
     }
 
     /// Flush only a clean session; joining the writer happens after capture ends.
     #[cfg(any(windows, test))]
     pub(super) fn finish_estimate_prior(&mut self, clean: bool) -> Vec<String> {
-        let snapshot = if clean && self.prior_enabled() {
-            self.estimate
-                .as_ref()
-                .map(|estimate| estimate.prior_snapshot())
-                .unwrap_or_default()
-        } else {
-            openut_space::estimate::PriorSnapshot::default()
+        let estimate = (clean && self.prior_enabled())
+            .then_some(self.estimate.as_ref())
+            .flatten();
+        let Some(store) = &mut self.estimate_prior else {
+            return Vec::new();
         };
-        self.estimate_prior
-            .as_mut()
-            .map(|store| {
-                store
-                    .finish(snapshot)
-                    .into_iter()
-                    .map(|notice| notice.message().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        let notices = if store.uses_archive() {
+            store.finish_binned(
+                estimate.map_or_else(Vec::new, |estimate| estimate.binned_prior_snapshot()),
+                estimate.map_or_else(Vec::new, |estimate| estimate.used_prior_fits()),
+            )
+        } else {
+            store.finish(
+                estimate
+                    .map(|estimate| estimate.prior_snapshot())
+                    .unwrap_or_default(),
+            )
+        };
+        notices
+            .into_iter()
+            .map(|notice| notice.message().to_owned())
+            .collect()
     }
 
     #[cfg(any(windows, test))]

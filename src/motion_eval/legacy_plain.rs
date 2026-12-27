@@ -21,7 +21,7 @@ fn artificial_replay(
     options: &Options,
     variant: Option<&Variant>,
     together: bool,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
 ) -> Result<(BTreeMap<Key, Artificial>, crate::motion_record::ReadStats), ReadError> {
     artificial_replay_observed(
         path,
@@ -42,7 +42,7 @@ fn actual_replay(
     path: &Path,
     options: &Options,
     variant: Option<&Variant>,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
 ) -> Result<ActualReplay, ReadError> {
     actual_replay_observed(path, options, variant, prior, &mut |_| {})
 }
@@ -51,7 +51,7 @@ fn actual_replay_observed(
     path: &Path,
     options: &Options,
     variant: Option<&Variant>,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     observe: &mut impl FnMut(Observed<'_>),
 ) -> Result<ActualReplay, ReadError> {
     let mut context = Context::default();
@@ -155,7 +155,6 @@ fn actual_replay_observed(
     Ok(ActualReplay {
         trackers,
         readiness: learning.finish(),
-        snapshot: estimator.prior_snapshot(),
         parts: parts.map(|parts| parts.finish(&estimator)),
         stats: reader.stats().clone(),
         fit: None,
@@ -170,7 +169,7 @@ fn evaluate_configured(
     options: &Options,
     variant: Option<&Variant>,
     together: bool,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
 ) -> Result<ConfiguredReplay, ReadError> {
     let mut report = Report {
         recordings: options.paths.len() as u64,

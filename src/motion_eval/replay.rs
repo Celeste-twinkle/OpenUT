@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 
 use openut_space::estimate::{
-    EstimateOutput, Estimator, EventKind, LearningRuleStatistics, Phase, PriorSnapshot, Reason,
-    Reference, ReferenceId, TrackerSample,
+    BinnedPrior, EstimateOutput, Estimator, EventKind, LearningRuleStatistics, Phase,
+    PriorSnapshot, Reason, Reference, ReferenceId, TrackerSample,
 };
 use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 
@@ -16,6 +16,7 @@ use crate::run::pipeline::MAX_VELOCITY_M_S;
 #[cfg(test)]
 use super::comparison::VariantReplay;
 use super::comparison::{IntervalSample, NightReplay, ReadySample};
+use super::prior::Input;
 use super::prior_diagnostics::{Collector, NightParts};
 use super::report::{
     Distribution, Errors, Horizon, LearningGuard, RealLoss, Report, Runaway, ScoreBin, Tracker,
@@ -720,7 +721,7 @@ impl Artificial {
 pub(super) fn new_estimator(
     options: &Options,
     variant: Option<&Variant>,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
 ) -> Result<Estimator, ReadError> {
     let mut estimator =
         Estimator::new(variant.map_or_else(|| options.params.clone(), |v| v.params.clone()))
@@ -730,11 +731,14 @@ pub(super) fn new_estimator(
         estimator.set_method(variant.method);
         estimator.set_gate(variant.gate);
     }
-    if let Some(prior) = prior {
-        estimator
-            .set_prior(prior.clone())
-            .map_err(|_| ReadError::InvalidInput)?;
+    match prior {
+        Some(Input::Legacy(snapshot)) => estimator.set_prior(snapshot.clone()),
+        Some(Input::Archive(archive)) => {
+            estimator.set_prior_archive(PriorSnapshot::default(), archive.clone())
+        }
+        None => Ok(()),
     }
+    .map_err(|_| ReadError::InvalidInput)?;
     Ok(estimator)
 }
 
@@ -745,7 +749,7 @@ fn artificial_replay_observed(
     options: &Options,
     variant: Option<&Variant>,
     together: bool,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     observe: &mut impl FnMut(Key, &TrackerSample, &[Reference], &EstimateOutput),
 ) -> Result<(BTreeMap<Key, Artificial>, crate::motion_record::ReadStats), ReadError> {
     let selected = select(path, length)?;
@@ -1139,7 +1143,7 @@ fn combined_replay(
     options: &Options,
     variant: Option<&Variant>,
     together: bool,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     selections: &[super::select::Selection],
 ) -> Result<(Vec<BTreeMap<Key, Artificial>>, ActualReplay), ReadError> {
     let mut horizons: Vec<_> = LENGTHS
@@ -1502,7 +1506,6 @@ impl ActualTracker {
 struct ActualReplay {
     trackers: BTreeMap<Key, ActualTracker>,
     readiness: Vec<ReadySample>,
-    snapshot: PriorSnapshot,
     parts: Option<NightParts>,
     stats: ReadStats,
     fit: Option<super::refit::audit::Captured>,
@@ -1525,18 +1528,19 @@ pub(super) fn observe_actual_with_fit(
     path: &Path,
     options: &Options,
     variant: &Variant,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     observe: &mut impl FnMut(Observed<'_>),
 ) -> Result<(ReadStats, Option<super::refit::audit::Captured>), ReadError> {
     actual_replay_observed(path, options, Some(variant), prior, observe)
         .map(|replay| (replay.stats, replay.fit))
 }
 
+#[cfg(test)]
 fn actual_replay(
     path: &Path,
     options: &Options,
     variant: Option<&Variant>,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
 ) -> Result<ActualReplay, ReadError> {
     actual_replay_observed(path, options, variant, prior, &mut |_| {})
 }
@@ -1555,7 +1559,7 @@ impl ActualState {
         path: &Path,
         options: &Options,
         variant: Option<&Variant>,
-        prior: Option<&PriorSnapshot>,
+        prior: Option<&Input>,
     ) -> Result<Self, ReadError> {
         let context = Context::configured(path, options);
         let estimator = new_estimator(options, variant, prior)?;
@@ -1701,7 +1705,6 @@ impl ActualState {
             fit,
             trackers,
             readiness: learning.finish(),
-            snapshot: estimator.prior_snapshot(),
             parts: parts.map(|parts| parts.finish(&estimator)),
             stats,
         }
@@ -1712,9 +1715,20 @@ fn actual_replay_observed(
     path: &Path,
     options: &Options,
     variant: Option<&Variant>,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     observe: &mut impl FnMut(Observed<'_>),
 ) -> Result<ActualReplay, ReadError> {
+    let (state, stats) = read_actual_state(path, options, variant, prior, observe)?;
+    Ok(state.finish(stats))
+}
+
+fn read_actual_state(
+    path: &Path,
+    options: &Options,
+    variant: Option<&Variant>,
+    prior: Option<&Input>,
+    observe: &mut impl FnMut(Observed<'_>),
+) -> Result<(ActualState, ReadStats), ReadError> {
     let mut state = ActualState::new(path, options, variant, prior)?;
     let mut reader = super::parallel::open(path)?;
     for record in reader.by_ref() {
@@ -1725,7 +1739,7 @@ fn actual_replay_observed(
         };
         state.row(&record, options, variant, observe);
     }
-    Ok(state.finish(reader.stats().clone()))
+    Ok((state, reader.stats().clone()))
 }
 
 /// The table of recorded losses, without the simulated ones.
@@ -1747,11 +1761,28 @@ pub(super) fn record_prior(
     options: &Options,
     variant: &Variant,
 ) -> Result<PriorSnapshot, ReadError> {
+    record_prior_pass(path, options, variant).map(|estimator| estimator.prior_snapshot())
+}
+
+pub(super) fn record_binned_prior(
+    path: &Path,
+    options: &Options,
+    variant: &Variant,
+) -> Result<Vec<BinnedPrior>, ReadError> {
+    record_prior_pass(path, options, variant).map(|estimator| estimator.binned_prior_snapshot())
+}
+
+fn record_prior_pass(
+    path: &Path,
+    options: &Options,
+    variant: &Variant,
+) -> Result<Estimator, ReadError> {
     let mut variant = variant.clone();
     variant.params.prior = 0.0;
     let mut options = options.clone();
     options.prior = None;
-    actual_replay(path, &options, Some(&variant), None).map(|replay| replay.snapshot)
+    read_actual_state(path, &options, Some(&variant), None, &mut |_| {})
+        .map(|(state, _)| state.estimator)
 }
 
 fn add_rules(target: &mut Option<LearningRuleStatistics>, source: Option<LearningRuleStatistics>) {
@@ -1794,7 +1825,7 @@ fn evaluate_configured(
     options: &Options,
     variant: Option<&Variant>,
     together: bool,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     selections: &[Vec<super::select::Selection>],
 ) -> Result<ConfiguredReplay, ReadError> {
     let mut report = Report {
@@ -1941,7 +1972,7 @@ pub(super) fn evaluate_night(
     options: &Options,
     variant: Option<&Variant>,
     together: bool,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     night: usize,
     selections: &[super::select::Selection],
 ) -> Result<NightReplay, ReadError> {
@@ -1965,7 +1996,7 @@ pub(super) fn evaluate_variant(
     options: &Options,
     variant: &Variant,
     together: bool,
-    priors: Option<&[PriorSnapshot]>,
+    priors: Option<&[Input]>,
 ) -> Result<VariantReplay, ReadError> {
     let selected = selections(options)?;
     let indices: Vec<_> = (0..options.paths.len()).collect();

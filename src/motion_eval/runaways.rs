@@ -6,13 +6,12 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use openut_space::Vec3;
-use openut_space::estimate::{
-    EstimateOutput, Estimator, EventKind, Params, Phase, PriorSnapshot, Reason,
-};
+use openut_space::estimate::{EstimateOutput, Estimator, EventKind, Params, Phase, Reason};
 
 use crate::motion_record::{ReadError, Row};
 
 use super::comparison::VariantSettings;
+use super::prior::Input;
 use super::replay::{Context, Converted, Key, exceeds, new_estimator};
 use super::report::Distribution;
 use super::select::base;
@@ -591,7 +590,7 @@ fn variant_night(
     path: &Path,
     options: &Options,
     variant: &Variant,
-    prior: Option<&PriorSnapshot>,
+    prior: Option<&Input>,
     night: (usize, &RawNight),
     labels: &mut [Label],
     entries: &mut Vec<Entry>,

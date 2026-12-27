@@ -214,6 +214,83 @@ fn chain_skips_ineligible_middle_night_and_cyclic_wraps_to_last_night() {
 }
 
 #[test]
+fn archive_chain_keeps_both_preceding_nights_and_excludes_the_current_night() {
+    use super::super::{prior, replay};
+
+    let first = Fixture::new(&three_trackers(26));
+    let second = Fixture::new(&three_trackers(29));
+    let third = Fixture::new(&three_trackers(32));
+    let paths = [&*first.0, &*second.0, &*third.0];
+    let options = prior_options(
+        &paths,
+        &[
+            "--prior",
+            "chain",
+            "--set",
+            "part_votes=2",
+            "--set",
+            "fit_gap_s=1",
+            "--set",
+            "prior_min_samples=20",
+            "--set",
+            "ridge_ready_samples=1",
+            // A runtime age of 86 ms must not expire evaluation nights.
+            "--set",
+            "prior_max_age_days=0.000001",
+            "--variant",
+            "archive=ridge,fit_watch=1,prior_form=2",
+        ],
+    );
+    let variant = &options.variants[0];
+    let count = |input: &prior::Input| {
+        let prior::Input::Archive(archive) = input else {
+            panic!("wrong previous-night prior form");
+        };
+        assert!(
+            archive.groups.len() <= 1,
+            "the three fixtures have the same fit"
+        );
+        archive.groups.first().map_or(0, |group| {
+            group.prior.bins[3]
+                .parts
+                .iter()
+                .find(|part| part.part == Part::Torso)
+                .unwrap()
+                .samples
+        })
+    };
+    let samples = |path: &Path| {
+        let fitted = replay::record_binned_prior(path, &options, variant).unwrap();
+        assert_eq!(fitted.len(), 1);
+        fitted[0].bins[3]
+            .parts
+            .iter()
+            .find(|part| part.part == Part::Torso)
+            .unwrap()
+            .samples
+    };
+    let n1 = samples(paths[0]);
+    let n2 = samples(paths[1]);
+    assert!(n1 > 0 && n2 > 0 && n1 + n2 < variant.params.prior_bin_cap);
+    let nights = prior::nights(&options, &options.variants).unwrap();
+    let chain: Vec<_> = nights[0].as_ref().unwrap().iter().map(count).collect();
+    assert_eq!(chain, [0, n1, n1 + n2]);
+
+    let mut cyclic = options.clone();
+    cyclic.prior = Some(PriorMode::Cyclic);
+    let nights = prior::nights(&cyclic, &cyclic.variants).unwrap();
+    assert_eq!(
+        nights[0]
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(count)
+            .collect::<Vec<_>>(),
+        [samples(paths[2]), n1, n1 + n2]
+    );
+}
+
+#[test]
 fn swapping_prior_exchanges_foot_statistics_without_touching_torso() {
     let mut first = source_parts(10);
     first.parts[1].samples = 20;

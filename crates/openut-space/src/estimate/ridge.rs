@@ -10,9 +10,10 @@ use std::sync::{Arc, OnceLock};
 
 use super::learning::LearnedHeight;
 use super::model::{Observation, long_run};
+use super::prior::{height_bin, record_binned_prior, record_subset_bins};
 use super::{
-    Offset, Params, Part, PartPrior, PriorState, PriorStatus, Reference, ReferenceId, SubsetPrior,
-    TrackerSample, finite, seconds,
+    BinnedPrior, Offset, Params, Part, PartPrior, PriorState, PriorStatus, Reference, ReferenceId,
+    SubsetPrior, TrackerSample, finite, seconds,
 };
 #[cfg(test)]
 use crate::Quat;
@@ -399,6 +400,97 @@ struct SavedFit {
     signature: Option<super::FitSignature>,
 }
 
+type SavedBins = [Option<SavedFit>; 4];
+pub(super) type SnapshotBins = [Option<SubsetPrior>; 4];
+
+#[derive(Clone, Debug, Default)]
+struct FitBins {
+    confirmed: SavedBins,
+    pending: SavedBins,
+}
+
+impl FitBins {
+    fn observe(&mut self, bin: usize, z: &[f64], target: [f64; 3]) {
+        let d = z.len();
+        let pending = self.pending[bin].get_or_insert_with(|| SavedFit {
+            gram: vec![0.0; d * (d + 1) / 2],
+            rhs: vec![[0.0; 3]; d],
+            samples: 0,
+            min: vec![f64::INFINITY; d],
+            max: vec![f64::NEG_INFINITY; d],
+            signature: None,
+        });
+        // Outliers never arrive here. Leave a bin unchanged if its unweighted
+        // arithmetic overflows even though the weighted online fit did not.
+        if !(0..d).all(|i| {
+            (0..=i).all(|j| (pending.gram[packed(i, j)] + z[i] * z[j]).is_finite())
+                && (0..3).all(|k| (pending.rhs[i][k] + z[i] * target[k]).is_finite())
+        }) {
+            return;
+        }
+        for i in 0..d {
+            for j in 0..=i {
+                pending.gram[packed(i, j)] += z[i] * z[j];
+            }
+            for (value, input) in pending.rhs[i].iter_mut().zip(target) {
+                *value += z[i] * input;
+            }
+            pending.min[i] = pending.min[i].min(z[i]);
+            pending.max[i] = pending.max[i].max(z[i]);
+        }
+        pending.samples = pending.samples.saturating_add(1);
+    }
+
+    fn pending_count(&self) -> u64 {
+        self.pending.iter().flatten().fold(0_u64, |total, pending| {
+            total.saturating_add(pending.samples)
+        })
+    }
+
+    fn confirm(&mut self) -> u64 {
+        let mut count = 0_u64;
+        for (saved, pending) in self.confirmed.iter_mut().zip(&mut self.pending) {
+            let Some(pending) = pending.take().filter(|p| p.samples > 0) else {
+                continue;
+            };
+            let Some(saved) = saved else {
+                count = count.saturating_add(pending.samples);
+                *saved = Some(pending);
+                continue;
+            };
+            if !saved
+                .gram
+                .iter()
+                .zip(&pending.gram)
+                .chain(saved.rhs.iter().flatten().zip(pending.rhs.iter().flatten()))
+                .all(|(old, new)| (old + new).is_finite())
+            {
+                continue;
+            }
+            for (old, new) in saved.gram.iter_mut().zip(pending.gram) {
+                *old += new;
+            }
+            for (old, new) in saved
+                .rhs
+                .iter_mut()
+                .flatten()
+                .zip(pending.rhs.into_iter().flatten())
+            {
+                *old += new;
+            }
+            for (old, new) in saved.min.iter_mut().zip(pending.min) {
+                *old = old.min(new);
+            }
+            for (old, new) in saved.max.iter_mut().zip(pending.max) {
+                *old = old.max(new);
+            }
+            saved.samples = saved.samples.saturating_add(pending.samples);
+            count = count.saturating_add(pending.samples);
+        }
+        count
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Subset {
     mask: u8,
@@ -420,6 +512,7 @@ struct Subset {
     pending_fit: Option<SavedFit>,
     saved_fit: Option<super::FitSignature>,
     sealed_fit: Option<SavedFit>,
+    bins: Option<Box<FitBins>>,
     residual: Mean,
     model_error: [Mean; 2],
     hold_error: [Mean; 2],
@@ -448,6 +541,7 @@ impl Subset {
             pending_fit: None,
             saved_fit: None,
             sealed_fit: None,
+            bins: None,
             residual: Mean::default(),
             model_error: [Mean::default(); 2],
             hold_error: [Mean::default(); 2],
@@ -576,18 +670,24 @@ impl Subset {
             }
         }
         if !kept {
-            if params.fit_watch == 1.0 {
+            if params.prior_form == 2 {
+                self.bins.get_or_insert_with(Box::default).observe(
+                    height_bin(frame.origin.y),
+                    &z,
+                    target,
+                );
+            } else if params.fit_watch == 1.0 {
                 let confirmed = self.saved();
                 let pending = self.pending_fit.take();
                 self.clear_saved();
                 if let Some(pending) = pending {
                     self.restore_saved(pending);
                 }
-                self.save(z, target);
+                self.save(&z, target);
                 self.pending_fit = Some(self.saved());
                 self.restore_saved(confirmed);
             } else {
-                self.save(z, target);
+                self.save(&z, target);
             }
         }
         self.gram = gram;
@@ -602,7 +702,7 @@ impl Subset {
     }
     /// Saving uses the accepted samples, without forgetting. Keep any
     /// numerical failure here independent of the ordinary online fit.
-    fn save(&mut self, z: Vec<f64>, target: [f64; 3]) {
+    fn save(&mut self, z: &[f64], target: [f64; 3]) {
         let mut saved_gram = self.saved_gram.clone();
         let mut saved_rhs = self.saved_rhs.clone();
         for i in 0..z.len() {
@@ -619,7 +719,7 @@ impl Subset {
             self.saved_gram = saved_gram;
             self.saved_rhs = saved_rhs;
             self.saved_samples = self.saved_samples.saturating_add(1);
-            for (i, value) in z.into_iter().enumerate() {
+            for (i, &value) in z.iter().enumerate() {
                 self.saved_min[i] = self.saved_min[i].min(value);
                 self.saved_max[i] = self.saved_max[i].max(value);
             }
@@ -690,6 +790,14 @@ impl Subset {
         self.saved_fit = saved.signature;
     }
     fn confirm_fit(&mut self, signature: super::FitSignature) {
+        if let Some(bins) = &mut self.bins {
+            let confirmed = bins.confirm();
+            if confirmed > 0 {
+                self.saved_samples = self.saved_samples.saturating_add(confirmed);
+                self.saved_fit = Some(signature);
+            }
+            return;
+        }
         let Some(pending) = self.pending_fit.take() else {
             return;
         };
@@ -716,9 +824,11 @@ impl Subset {
         self.saved_fit = Some(signature);
     }
     fn close_fit(&mut self, qualified: bool) {
-        if qualified && self.saved_samples > 0 && self.saved_fit.is_some() {
+        let qualified = qualified && self.saved_samples > 0 && self.saved_fit.is_some();
+        if qualified {
             self.sealed_fit = Some(self.saved());
         }
+        self.bins = None;
         self.pending_fit = None;
         self.saved_fit = None;
         self.clear_saved();
@@ -748,6 +858,16 @@ impl Subset {
         self.saved_samples = 0;
         self.saved_min.fill(f64::INFINITY);
         self.saved_max.fill(f64::NEG_INFINITY);
+    }
+    fn pending_count(&self) -> u64 {
+        self.bins.as_ref().map_or_else(
+            || {
+                self.pending_fit
+                    .as_ref()
+                    .map_or(0, |pending| pending.samples)
+            },
+            |bins| bins.pending_count(),
+        )
     }
     fn discard_mixed(&mut self) {
         if self.mixed {
@@ -805,6 +925,8 @@ pub(super) struct Ridge {
     part_ids: BTreeMap<ReferenceId, Part>,
     source_prior: Option<PartPrior>,
     sealed_part: Option<PartPrior>,
+    sealed_bins: Vec<BinnedPrior>,
+    staged_reference_bins: Vec<BinnedPrior>,
     prior_models: BTreeMap<u8, PriorModel>,
     prior_state: PriorState,
     prior_samples: u64,
@@ -841,6 +963,8 @@ impl Ridge {
             part_ids: BTreeMap::new(),
             source_prior: None,
             sealed_part: None,
+            sealed_bins: Vec::new(),
+            staged_reference_bins: Vec::new(),
             prior_models: BTreeMap::new(),
             prior_state: PriorState::Absent,
             prior_samples: 0,
@@ -874,10 +998,13 @@ impl Ridge {
                 subset.pending_fit = None;
                 subset.saved_fit = None;
                 subset.sealed_fit = None;
+                subset.bins = None;
             }
         }
         if clear_saved {
             self.sealed_part = None;
+            self.sealed_bins.clear();
+            self.staged_reference_bins.clear();
         }
         self.part = part;
         self.part_ids = ids;
@@ -913,7 +1040,10 @@ impl Ridge {
     }
     pub(super) fn fit_change(&mut self, changed: Part, refit: bool, params: &Params) {
         let own = self.part == Some(changed);
-        if own && let Some(snapshot) = self.current_prior_snapshot(params) {
+        if params.prior_form == 1
+            && own
+            && let Some(snapshot) = self.current_prior_snapshot(params)
+        {
             self.sealed_part = Some(snapshot);
         }
         let masks: Vec<_> = self
@@ -927,6 +1057,28 @@ impl Ridge {
             })
             .map(|s| s.mask)
             .collect();
+        if params.prior_form == 2
+            && let Some(part) = self.part
+        {
+            if own {
+                if self.qualifying_base(params).is_some() {
+                    for cohort in std::mem::take(&mut self.staged_reference_bins) {
+                        record_binned_prior(&mut self.sealed_bins, cohort, params);
+                    }
+                    for bins in self.current_binned_snapshot(params, None) {
+                        record_subset_bins(&mut self.sealed_bins, part, bins, params);
+                    }
+                } else {
+                    self.staged_reference_bins.clear();
+                }
+            } else {
+                // A reference cohort can close before the target has enough
+                // samples. Keep it private until the target qualifies.
+                for bins in self.current_binned_snapshot(params, Some(&masks)) {
+                    record_subset_bins(&mut self.staged_reference_bins, part, bins, params);
+                }
+            }
+        }
         for subset in &mut self.subsets {
             if masks.contains(&subset.mask) {
                 let qualified = !own && subset.saved_samples >= params.ridge_ready_samples;
@@ -1043,7 +1195,7 @@ impl Ridge {
                     references,
                     hip,
                     confirmed: s.saved_samples,
-                    pending: s.pending_fit.as_ref().map_or(0, |p| p.samples),
+                    pending: s.pending_count(),
                     sealed: s.sealed_fit.as_ref().map_or(0, |p| p.samples),
                     closed,
                 })
@@ -1056,18 +1208,29 @@ impl Ridge {
         self.subsets
             .iter()
             .find(|s| s.mask == 0)
-            .map_or((0, 0), |s| {
-                (
-                    s.saved_samples,
-                    s.pending_fit.as_ref().map_or(0, |p| p.samples),
-                )
-            })
+            .map_or((0, 0), |s| (s.saved_samples, s.pending_count()))
     }
     pub(super) fn reset_fit_assignment(&mut self, changed: Part) {
         if self.part == Some(changed) {
             self.sealed_part = None;
-        } else if let Some(part) = &mut self.sealed_part {
-            part.subsets.retain(|s| !s.references.contains(&changed));
+            self.sealed_bins.clear();
+            self.staged_reference_bins.clear();
+        } else {
+            if let Some(part) = &mut self.sealed_part {
+                part.subsets.retain(|s| !s.references.contains(&changed));
+            }
+            for cohorts in [&mut self.sealed_bins, &mut self.staged_reference_bins] {
+                cohorts.retain_mut(|cohort| {
+                    for bin in &mut cohort.bins {
+                        bin.parts.retain_mut(|part| {
+                            part.subsets
+                                .retain(|subset| !subset.references.contains(&changed));
+                            !part.subsets.is_empty()
+                        });
+                    }
+                    cohort.bins.iter().any(|bin| !bin.parts.is_empty())
+                });
+            }
         }
         let masks: Vec<_> = self
             .subsets
@@ -1323,64 +1486,113 @@ impl Ridge {
             {
                 continue;
             }
-            let mut references = Vec::new();
-            let mut available = true;
-            for (block, slot) in (0..MAX_SLOTS)
-                .filter(|k| subset.mask & (1 << k) != 0)
-                .enumerate()
+            if let Some(snapshot) =
+                self.snapshot_subset(subset.mask, &saved, saved.signature.clone())
             {
-                let Some(role) = self
-                    .slots
-                    .get(slot)
-                    .and_then(|id| self.part_ids.get(id))
-                    .copied()
-                else {
-                    available = false;
-                    break;
-                };
-                references.push((role, block));
+                subsets.push(snapshot);
             }
-            if !available {
-                continue;
-            }
-            references.sort_unstable();
-            let mut permutation: Vec<_> = (0..BASE).collect();
-            for (_, block) in &references {
-                permutation.extend(BASE + SLOT * block..BASE + SLOT * (block + 1));
-            }
-            let hip = subset.mask & HIP_MASK != 0;
-            if hip {
-                let start = BASE + SLOT * references.len();
-                permutation.extend(start..start + HIP);
-            }
-            let d = permutation.len();
-            let weight = saved.samples as f64;
-            let mut gram = vec![0.0; d * (d + 1) / 2];
-            for i in 0..d {
-                for j in 0..=i {
-                    let (a, b) = (permutation[i], permutation[j]);
-                    gram[packed(i, j)] = saved.gram[packed(a.max(b), a.min(b))] / weight;
-                }
-            }
-            subsets.push(SubsetPrior {
-                fit: saved.signature.clone(),
-                references: references.into_iter().map(|(role, _)| role).collect(),
-                hip,
-                samples: saved.samples,
-                gram,
-                rhs: permutation
-                    .iter()
-                    .map(|&i| saved.rhs[i].map(|v| v / weight))
-                    .collect(),
-                min: permutation.iter().map(|&i| saved.min[i]).collect(),
-                max: permutation.iter().map(|&i| saved.max[i]).collect(),
-            });
         }
         subsets.sort_by(|a, b| (&a.references, a.hip).cmp(&(&b.references, b.hip)));
         (!subsets.is_empty()).then_some(PartPrior {
             part,
             samples,
             subsets,
+        })
+    }
+    pub(super) fn binned_prior_snapshot(&self, params: &Params) -> Vec<BinnedPrior> {
+        let mut night = self.sealed_bins.clone();
+        if self.qualifying_base(params).is_some()
+            && let Some(part) = self.part
+        {
+            for cohort in &self.staged_reference_bins {
+                record_binned_prior(&mut night, cohort.clone(), params);
+            }
+            for bins in self.current_binned_snapshot(params, None) {
+                record_subset_bins(&mut night, part, bins, params);
+            }
+        }
+        night
+    }
+
+    fn qualifying_base(&self, params: &Params) -> Option<u64> {
+        let base = self.subsets.iter().find(|subset| subset.mask == 0)?;
+        (base.saved_samples >= params.prior_min_samples).then_some(base.saved_samples)
+    }
+
+    fn current_binned_snapshot(&self, params: &Params, masks: Option<&[u8]>) -> Vec<SnapshotBins> {
+        let base_samples = self
+            .subsets
+            .iter()
+            .find(|subset| subset.mask == 0)
+            .map_or(0, |base| base.saved_samples);
+        self.subsets
+            .iter()
+            .filter(|subset| masks.is_none_or(|masks| masks.contains(&subset.mask)))
+            .filter_map(|subset| {
+                let bins = subset.bins.as_ref()?;
+                let signature = subset.saved_fit.as_ref()?;
+                let count = subset.saved_samples;
+                if count < params.ridge_ready_samples
+                    || count > base_samples
+                    || signature.context.len() != 3
+                {
+                    return None;
+                }
+                let snapshot = std::array::from_fn(|i| {
+                    let saved = bins.confirmed[i].as_ref().filter(|sum| sum.samples > 0)?;
+                    self.snapshot_subset(subset.mask, saved, Some(signature.clone()))
+                });
+                snapshot.iter().any(Option::is_some).then_some(snapshot)
+            })
+            .collect()
+    }
+
+    fn snapshot_subset(
+        &self,
+        mask: u8,
+        saved: &SavedFit,
+        fit: Option<super::FitSignature>,
+    ) -> Option<SubsetPrior> {
+        let mut references = Vec::new();
+        for (block, slot) in (0..MAX_SLOTS).filter(|k| mask & (1 << k) != 0).enumerate() {
+            let role = self
+                .slots
+                .get(slot)
+                .and_then(|id| self.part_ids.get(id))
+                .copied()?;
+            references.push((role, block));
+        }
+        references.sort_unstable();
+        let mut permutation: Vec<_> = (0..BASE).collect();
+        for (_, block) in &references {
+            permutation.extend(BASE + SLOT * block..BASE + SLOT * (block + 1));
+        }
+        let hip = mask & HIP_MASK != 0;
+        if hip {
+            let start = BASE + SLOT * references.len();
+            permutation.extend(start..start + HIP);
+        }
+        let d = permutation.len();
+        let weight = saved.samples as f64;
+        let mut gram = vec![0.0; d * (d + 1) / 2];
+        for i in 0..d {
+            for j in 0..=i {
+                let (a, b) = (permutation[i], permutation[j]);
+                gram[packed(i, j)] = saved.gram[packed(a.max(b), a.min(b))] / weight;
+            }
+        }
+        Some(SubsetPrior {
+            fit,
+            references: references.into_iter().map(|(role, _)| role).collect(),
+            hip,
+            samples: saved.samples,
+            gram,
+            rhs: permutation
+                .iter()
+                .map(|&i| saved.rhs[i].map(|v| v / weight))
+                .collect(),
+            min: permutation.iter().map(|&i| saved.min[i]).collect(),
+            max: permutation.iter().map(|&i| saved.max[i]).collect(),
         })
     }
     fn torso_slot(&self) -> Option<u8> {

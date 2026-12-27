@@ -3,6 +3,12 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+mod archive;
+pub use archive::{BinnedPrior, PriorArchive, PriorGroup};
+pub(super) use archive::{
+    PriorChoices, SelectedFit, height_bin, record_binned_prior, record_subset_bins,
+};
+
 /// Anatomical names survive changes in session-local tracker and slot IDs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Part {
@@ -17,6 +23,14 @@ impl Part {
             Self::Torso => "torso",
             Self::Left => "left",
             Self::Right => "right",
+        }
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::Torso => 0,
+            Self::Left => 1,
+            Self::Right => 2,
         }
     }
 }

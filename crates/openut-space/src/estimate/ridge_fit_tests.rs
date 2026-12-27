@@ -23,7 +23,7 @@ fn signature(height: f64, references: &[Part]) -> FitSignature {
 }
 fn fill(subset: &mut Subset, count: u64, value: f64) {
     for _ in 0..count {
-        subset.save(vec![value; subset.rhs.len()], [value, 0.0, 0.0]);
+        subset.save(&vec![value; subset.rhs.len()], [value, 0.0, 0.0]);
     }
 }
 fn ridge(params: &Params, height: f64) -> Ridge {
@@ -32,6 +32,88 @@ fn ridge(params: &Params, height: f64) -> Ridge {
     fill(&mut ridge.subsets[0], params.prior_min_samples, 1.0);
     ridge.subsets[0].saved_fit = Some(signature(height, &[]));
     ridge
+}
+
+#[test]
+fn form_two_buckets_confirmed_samples_and_discards_pending_on_refit() {
+    let params = Params {
+        fit_watch: 1.0,
+        prior_form: 2,
+        prior_min_samples: 4,
+        ridge_ready_samples: 1,
+        ..Params::default()
+    };
+    let mut ridge = Ridge::new();
+    ridge.set_parts(Some(Part::Torso), BTreeMap::new(), None, false);
+    let observe = |subset: &mut Subset, height: f64, at_us: u64, kept| {
+        let origin = Vec3::new(0.0, height, 0.0);
+        let mut values = [0.0; FEATURES];
+        values[0] = 1.0;
+        values[1] = height;
+        let frame = Frame {
+            mask: 0,
+            values,
+            origin,
+            yaw: Mat3::IDENTITY,
+            torso_error: None,
+        };
+        let sample = TrackerSample {
+            dev: 1,
+            at_us,
+            status: 2,
+            position: origin - Vec3::new(0.0, 0.1, 0.0),
+            rotation: Quat::IDENTITY,
+            velocity: Vec3::ZERO,
+            state: 0,
+        };
+        assert!(subset.observe(&frame, &sample, None, kept, &params));
+    };
+    let heights = [0.4, 0.7, 1.1, 1.5];
+    for (i, height) in heights.into_iter().enumerate() {
+        observe(&mut ridge.subsets[0], height, i as u64 * 100_000, false);
+    }
+    assert!(ridge.binned_prior_snapshot(&params).is_empty());
+    ridge.subsets[0].confirm_fit(signature(1.0, &[]));
+    let confirmed = ridge.binned_prior_snapshot(&params);
+    assert_eq!(confirmed.len(), 1);
+    for (bin, height) in confirmed[0].bins.iter().zip(heights) {
+        assert_eq!(bin.parts[0].part, Part::Torso);
+        let subset = &bin.parts[0].subsets[0];
+        assert_eq!(subset.samples, 1);
+        assert_eq!(subset.gram[packed(1, 0)], height);
+        assert_eq!(subset.min[1], height);
+        assert_eq!(subset.max[1], height);
+    }
+    observe(&mut ridge.subsets[0], 0.3, 400_000, false);
+    observe(&mut ridge.subsets[0], 0.6, 500_000, true);
+    ridge.fit_change(Part::Torso, true, &params);
+    assert_eq!(ridge.binned_prior_snapshot(&params), confirmed);
+
+    // A later fit qualifies before the next periodic save. The second snapshot
+    // still has the old cohort, so rebuilding from startup retains both.
+    for (i, height) in heights.into_iter().enumerate() {
+        observe(
+            &mut ridge.subsets[0],
+            height + 0.01,
+            600_000 + i as u64 * 100_000,
+            false,
+        );
+    }
+    ridge.subsets[0].confirm_fit(signature(0.8, &[]));
+    let both = ridge.binned_prior_snapshot(&params);
+    assert_eq!(both.len(), 2);
+    let startup = super::super::PriorArchive::default();
+    assert_eq!(
+        startup.merged(&confirmed, 1, &params).unwrap().groups.len(),
+        1
+    );
+    let second_save = startup.merged(&both, 2, &params).unwrap();
+    assert_eq!(second_save.groups.len(), 2);
+    assert_eq!(second_save.groups[0].prior, confirmed[0]);
+    assert_eq!(
+        second_save.groups[1].prior.bins[0].parts[0].subsets[0].samples,
+        1
+    );
 }
 
 #[test]
