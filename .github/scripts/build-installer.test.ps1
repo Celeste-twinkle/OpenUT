@@ -68,6 +68,21 @@ foreach ($case in @(
 }
 Assert-Throws { ConvertTo-WindowsArgument ("line" + [char]10 + 'break') } 'No control characters'
 
+$jaLanguage = 'Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"'
+$enLanguage = 'Name: "english"; MessagesFile: "compiler:Default.isl"'
+Assert-Equal (Get-SmokeInitialLanguage ("[Languages]`n$jaLanguage`n; $enLanguage")) 'japanese' 'Draft English is not selected'
+Assert-Equal (Get-SmokeInitialLanguage ("[Languages]`r`n$enLanguage`r`n$jaLanguage")) 'english' 'Released English is exercised'
+Assert-Equal (Get-SmokeInitialLanguage ("[Languages]`n$jaLanguage`n[Code]`n$enLanguage")) 'japanese' 'Only Languages entries count'
+
+$testLog = [IO.Path]::GetTempFileName()
+try {
+    [IO.File]::WriteAllText($testLog, "2026-12-27 00:00:00.000   OpenUT active language: english`r`n")
+    Assert-Succeeds { Assert-SmokeLanguage $testLog 'english' } 'Observed active language matches'
+    Assert-Throws { Assert-SmokeLanguage $testLog 'japanese' } 'Wrong active language fails smoke'
+    [IO.File]::AppendAllText($testLog, "2026-12-27 00:00:01.000   OpenUT active language: japanese`r`n")
+    Assert-Throws { Assert-SmokeLanguage $testLog 'japanese' } 'Ambiguous active language fails smoke'
+} finally { [IO.File]::Delete($testLog) }
+
 $lf = [string][char]10
 $crlf = [string][char]13 + [char]10
 $release = @('OpenUT 1.2.3', 'コミット 1234567', '種類 リリース', '使える機能 電源の操作') -join $lf

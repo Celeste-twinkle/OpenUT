@@ -36,8 +36,9 @@ const code = name => sections.get('Code').match(new RegExp(
   `^(?:function|procedure) ${name}\\b[\\s\\S]*?(?=^(?:function|procedure) |$(?![\\s\\S]))`, 'm'))?.[0];
 
 test('installer and uninstaller copy matches the approved Japanese messages exactly', () => {
-  const messages = Object.fromEntries(sections.get('CustomMessages').split(/\r?\n/)
-    .filter(line => line && !line.startsWith(';')).map(line => {
+  const messages = Object.fromEntries(lines('CustomMessages')
+    .filter(line => line.startsWith('japanese.') && !line.startsWith('japanese.UpdateGuideDir='))
+    .map(line => line.slice('japanese.'.length)).map(line => {
       const equal = line.indexOf('=');
       return [line.slice(0, equal), line.slice(equal + 1)];
     }));
@@ -52,9 +53,14 @@ test('installer and uninstaller copy matches the approved Japanese messages exac
     CleanupUnknown: 'SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバーを、次のページの手順で確認してください。',
     LaunchOpenUt: 'OpenUT を起動する',
   });
-  assert.deepEqual(lines('Messages'), [
-    'SelectTasksLabel2=[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。',
+  assert.deepEqual(lines('Messages').filter(line => line.startsWith('japanese.')), [
+    'japanese.SelectTasksLabel2=[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。',
   ], 'only the task explanation is overridden; standard button translations remain available');
+  assert.ok(lines('CustomMessages').includes('japanese.UpdateGuideDir=docs/guide'));
+  assert.match(code('UpdateAndUninstallGuideUrl'), /'https:\/\/github\.com\/Rytaryu\/OpenUT\/blob\/v\{#AppVersion\}\/' \+\s+CustomMessage\('UpdateGuideDir'\) \+ '\/update-and-uninstall\.md'/);
+  assert.equal(setup.ShowLanguageDialog, 'no');
+  assert.equal(setup.LanguageDetectionMethod, 'uilanguage');
+  assert.equal(setup.UsePreviousLanguage, 'yes');
   assert.deepEqual(lines('Tasks').map(fields), [{
     Name: 'desktopicon', Description: '{cm:CreateDesktopIcon}',
     GroupDescription: '{cm:AdditionalIcons}', Flags: 'unchecked',
@@ -167,7 +173,8 @@ test('launched unknown uninstall codes always abort outside exception and silent
   for (const value of [12, -1, 1, 99, -1073741819]) {
     assert.ok(!allowed.includes(value), `application exit ${value} blocks removal`);
   }
-  assert.match(unknown[2], /docs\/guide\/update-and-uninstall\.md'[\s\S]*?mbError, MB_OK, IDOK\);\s+Abort;/);
+  assert.match(unknown[2], /UpdateAndUninstallGuideUrl,\s*mbError, MB_OK, IDOK\);\s+Abort;/);
+  assert.match(code('CleanupWarning'), /if Result <> '' then\s+Result := Result \+ #13#10#13#10 \+\s+UpdateAndUninstallGuideUrl;/);
   assert.doesNotMatch(uninstall, /\b(?:WizardSilent|UninstallSilent)\b/);
   assert.doesNotMatch(uninstall, /\b(?:try|except)\b/);
   assert.match(uninstall, /usPostUninstall[\s\S]*?CleanupWarning/);

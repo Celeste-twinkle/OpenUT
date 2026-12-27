@@ -104,6 +104,7 @@ impl UpdateLaunch {
         installer: &Path,
         previous_version: &str,
         version: &str,
+        language: Language,
     ) -> io::Result<Self> {
         let directory = installer.parent().filter(|path| path.is_absolute());
         if directory.is_none()
@@ -158,6 +159,7 @@ impl UpdateLaunch {
                 return Err(io::Error::from(io::ErrorKind::InvalidInput));
             }
         }
+        arguments.push(format!("/LANG={}", language.installer()).into());
         Ok(Self {
             original: original.clone(),
             executable: installer.to_owned(),
