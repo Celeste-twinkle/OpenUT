@@ -208,6 +208,8 @@ mod tests {
     #[test]
     fn stored_watcher_failure_renders_again_in_the_frame_language() {
         use crate::language::Language;
+        use crate::text::message_box;
+
         let config = WatchConfig::default();
         let state = DesktopState::new(&config);
         state.lock().error = Some(AppFailure::WatchStart);
@@ -215,14 +217,14 @@ mod tests {
         let japanese_log = cause.message(Language::Ja).into_owned();
         assert_eq!(
             cause.message(Language::En),
-            "Could not start reading the VIVE Hub logs."
+            message_box::watch_start(Language::En)
         );
         assert_eq!(state.lock().error, Some(AppFailure::WatchStart));
         assert_eq!(cause.message(Language::Ja), japanese_log);
         let folder_error = AppFailure::WatchMissingLogs;
         assert_eq!(
             folder_error.message(Language::En),
-            "This folder contains no VIVE Hub logs.\nChoose another folder."
+            message_box::watch_missing_logs(Language::En)
         );
         assert_ne!(
             folder_error.message(Language::En),

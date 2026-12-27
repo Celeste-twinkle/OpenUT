@@ -1,6 +1,7 @@
 use super::*;
 use crate::paths::TestDirectory;
 use crate::report::{Entry, SecretKind};
+use crate::text::report as report_text;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -46,12 +47,12 @@ fn report_language_changes_only_readme_and_keeps_other_archive_files_identical()
             .iter()
             .find(|(name, _)| name == "README.txt")
             .unwrap();
-        let prefix: &[u8] = if language == Language::Ja {
-            "OpenUTの問題の報告\n".as_bytes()
+        if language == Language::Ja {
+            assert!(readme.1.starts_with("OpenUTの問題の報告\n".as_bytes()));
         } else {
-            b"OpenUT problem report\n"
-        };
-        assert!(readme.1.starts_with(prefix));
+            let header = report_text::header(Language::En, report::utc_stamp(NOW, true));
+            assert!(readme.1.starts_with(header.as_bytes()));
+        }
         let files: Vec<_> = entries
             .into_iter()
             .filter(|(name, _)| name != "README.txt")
@@ -90,7 +91,10 @@ fn zip_budget_rebuilds_keep_the_selected_report_language() {
     let bytes = bundle_zip_with(Language::Ko, &mut bundle, 1, 100, |language, bundle| {
         seen.push(language);
         let readme = bundle.readme(language);
-        assert!(readme.starts_with("OpenUT problem report\n"));
+        assert!(readme.starts_with(&report_text::header(
+            Language::En,
+            report::utc_stamp(bundle.created_ms, true),
+        )));
         assert!(!readme.contains("完了") && !readme.contains("除きました"));
         Ok(vec![0; if bundle.attempts.is_empty() { 1 } else { 2 }])
     })
