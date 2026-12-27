@@ -21,7 +21,9 @@ use crate::language::Language;
 
 mod estimate;
 mod release;
+mod ui_language;
 pub use release::ReleaseSettings;
+pub use ui_language::{UiLanguage, UiLanguageWarning};
 
 #[cfg(test)]
 mod motion_tests;

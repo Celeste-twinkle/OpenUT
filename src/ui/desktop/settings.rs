@@ -209,6 +209,8 @@ impl SettingsWindow {
             ui,
             render::settings::SettingsView {
                 language,
+                selected_language: openut::language::display_language().preference,
+                released_languages: openut::language::released(),
                 version: &self.version,
                 rows: settings::general_rows(
                     true,
@@ -267,6 +269,14 @@ impl SettingsWindow {
             self.poll_changed();
             ui.ctx().request_repaint();
         }
+        if let Some(preference) = response.display_language {
+            super::display_language::select(
+                ui.ctx(),
+                self.config.as_deref(),
+                preference,
+                &mut self.state,
+            );
+        }
         if let Some(action) = response.action {
             self.release.action(language, action, &mut self.state);
             ui.ctx().request_repaint();
@@ -293,7 +303,8 @@ fn persist_notify(
         match row {
             SettingRow::SteamVrNotification => notify.steamvr = enabled,
             SettingRow::DesktopNotification => notify.desktop = enabled,
-            SettingRow::Startup
+            SettingRow::Language
+            | SettingRow::Startup
             | SettingRow::EstimateMode
             | SettingRow::PowerFrequency
             | SettingRow::UpdateCheck

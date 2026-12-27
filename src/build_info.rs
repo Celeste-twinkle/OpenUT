@@ -5,6 +5,7 @@ mod input;
 
 pub use input::{BuildInfo, BuildKind, ReleaseTagMismatch};
 
+use crate::language::Language;
 use openut_command::{COMMANDS, CommandSpec, FeatureSet};
 
 /// Default availability does not depend on historical owner confirmation records.
@@ -70,27 +71,60 @@ impl BuildInfo<'_> {
         self.version.to_owned()
     }
 
-    pub fn guide_url(self) -> String {
-        let reference = match self.kind {
-            BuildKind::Development => "main".to_owned(),
-            BuildKind::Release => format!("v{}", self.version),
-        };
-        format!("https://github.com/Rytaryu/OpenUT/tree/{reference}/docs/guide")
+    pub fn guide_url(self, language: Language) -> String {
+        let reference = self.guide_reference();
+        let guide = language.guide();
+        format!("https://github.com/Rytaryu/OpenUT/tree/{reference}/{guide}")
     }
 
     /// Driver recovery procedures follow the same reference as the running build.
-    pub fn driver_guide_url(self) -> String {
-        let reference = match self.kind {
+    pub fn driver_guide_url(self, language: Language) -> String {
+        let reference = self.guide_reference();
+        let guide = language.guide();
+        format!("https://github.com/Rytaryu/OpenUT/blob/{reference}/{guide}/steamvr-driver.md")
+    }
+
+    fn guide_reference(self) -> String {
+        match self.kind {
             BuildKind::Development => "main".to_owned(),
             BuildKind::Release => format!("v{}", self.version),
-        };
-        format!("https://github.com/Rytaryu/OpenUT/blob/{reference}/docs/guide/steamvr-driver.md")
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guide_paths_use_catalog_language_and_running_build() {
+        let build = BuildInfo {
+            version: "0.2.0",
+            commit: "1234567",
+            kind: BuildKind::Release,
+        };
+        for language in Language::ALL {
+            let guide = if language == Language::Ja {
+                "docs/guide"
+            } else {
+                "docs/guide/en"
+            };
+            assert_eq!(
+                build.guide_url(language),
+                format!("https://github.com/Rytaryu/OpenUT/tree/v0.2.0/{guide}")
+            );
+            assert_eq!(
+                build.driver_guide_url(language),
+                format!("https://github.com/Rytaryu/OpenUT/blob/v0.2.0/{guide}/steamvr-driver.md")
+            );
+            if language.released() {
+                let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(guide);
+                for page in ["steamvr-driver.md", "update-and-uninstall.md"] {
+                    assert!(root.join(page).is_file(), "{}: {page}", language.tag());
+                }
+            }
+        }
+    }
 
     const SHA: &str = "1234567890abcdef1234567890abcdef12345678";
 
@@ -225,7 +259,7 @@ mod tests {
         let release =
             BuildInfo::from_environment("0.1.0-beta.1", Some(SHA), Some("v0.1.0-beta.1")).unwrap();
         assert_eq!(
-            release.driver_guide_url(),
+            release.driver_guide_url(Language::Ja),
             "https://github.com/Rytaryu/OpenUT/blob/v0.1.0-beta.1/docs/guide/steamvr-driver.md"
         );
         let development = BuildInfo {
@@ -233,11 +267,17 @@ mod tests {
             ..release
         };
         assert_eq!(
-            development.driver_guide_url(),
+            development.driver_guide_url(Language::Ja),
             "https://github.com/Rytaryu/OpenUT/blob/main/docs/guide/steamvr-driver.md"
         );
-        assert_ne!(release.driver_guide_url(), release.guide_url());
-        assert_ne!(development.driver_guide_url(), development.guide_url());
+        assert_ne!(
+            release.driver_guide_url(Language::Ja),
+            release.guide_url(Language::Ja)
+        );
+        assert_ne!(
+            development.driver_guide_url(Language::Ja),
+            development.guide_url(Language::Ja)
+        );
     }
 
     #[test]
@@ -254,7 +294,7 @@ mod tests {
         );
         assert_eq!(info.settings_text(), "0.1.0-beta.1");
         assert_eq!(
-            info.guide_url(),
+            info.guide_url(Language::Ja),
             "https://github.com/Rytaryu/OpenUT/tree/v0.1.0-beta.1/docs/guide"
         );
         let development = BuildInfo {
@@ -272,7 +312,7 @@ mod tests {
             assert!(metadata.contains("種類 開発版"));
         }
         assert_eq!(
-            development.guide_url(),
+            development.guide_url(Language::Ja),
             "https://github.com/Rytaryu/OpenUT/tree/main/docs/guide"
         );
     }

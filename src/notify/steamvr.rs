@@ -2,6 +2,8 @@
 
 use std::collections::VecDeque;
 use std::io;
+#[cfg(windows)]
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,16 @@ use super::message::{NoticeText, grouped_text};
 
 mod pixels;
 
+#[cfg(windows)]
+pub(crate) use pixels::NoticeFont;
+
+#[cfg(windows)]
+pub(crate) fn load_font(language: Language) -> Option<NoticeFont> {
+    let folder = font::system_fonts_dir()?;
+    let regular = font::read_font_for(&folder, language)?;
+    Some(NoticeFont::new_for(language, regular))
+}
+
 const KEY: &str = "openut.battery";
 const WIDTH_M: f32 = 0.56;
 const HMD_TRANSFORM: [[f32; 4]; 3] = [
@@ -29,21 +41,25 @@ const HMD_TRANSFORM: [[f32; 4]; 3] = [
 
 #[cfg(windows)]
 pub struct SteamVrNotice {
-    font: pixels::NoticeFont,
+    font: Arc<NoticeFont>,
     overlay: NoticeOverlay,
 }
 
 #[cfg(windows)]
 impl SteamVrNotice {
     pub fn from_system_fonts(show_for: Duration) -> Option<Self> {
-        Self::from_system_fonts_for(Language::Ja, show_for)
+        match crate::language::display_fonts() {
+            Some((_, fonts)) => Some(Self {
+                font: fonts.notice,
+                overlay: NoticeOverlay::new(show_for),
+            }),
+            None => Self::from_system_fonts_for(Language::Ja, show_for),
+        }
     }
 
     pub fn from_system_fonts_for(language: Language, show_for: Duration) -> Option<Self> {
-        let folder = font::system_fonts_dir()?;
-        let regular = font::read_font_for(&folder, language)?;
         Some(Self {
-            font: pixels::NoticeFont::new_for(language, regular),
+            font: Arc::new(load_font(language)?),
             overlay: NoticeOverlay::new(show_for),
         })
     }
@@ -51,22 +67,20 @@ impl SteamVrNotice {
     #[cfg(test)]
     pub(crate) fn for_test(show_for: Duration) -> Self {
         Self {
-            font: pixels::test_font(),
+            font: Arc::new(pixels::test_font()),
             overlay: NoticeOverlay::new(show_for),
         }
     }
 
     pub fn update(&mut self, client: &Client, now: Instant) -> io::Result<()> {
-        let language = crate::language::current();
-        if self.font.language != language {
-            let regular = font::system_fonts_dir()
-                .and_then(|folder| font::read_font_for(&folder, language))
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "SteamVR notice font unavailable")
-                })?;
-            self.font = pixels::NoticeFont::new_for(language, regular);
+        if let Some((language, fonts)) = crate::language::display_fonts()
+            && self.font.language != language
+        {
+            self.font = fonts.notice;
+            self.overlay.redraw = true;
         }
         let font = &self.font;
+        let language = font.language;
         self.overlay.update(client, now, |image| {
             let (headline, action) = image.text.phrases(language);
             let headline: Vec<_> = headline.iter().map(String::as_str).collect();
@@ -143,6 +157,7 @@ struct NoticeOverlay {
     response: Option<Receiver<OverlayResult>>,
     unqueued: Option<OverlayCommand>,
     image_failed: bool,
+    redraw: bool,
     layer_error: Option<String>,
     /// Every connection creates the overlay again. One warning covers them all.
     layer_warned: bool,
@@ -164,6 +179,7 @@ enum Action {
     Idle,
     Create,
     Upload(NoticeImage),
+    Redraw(NoticeImage),
     Show(NoticeImage),
     Hide,
     Destroy,
@@ -300,6 +316,7 @@ impl NoticeOverlay {
 
     fn select_action(&mut self, now: Instant) -> io::Result<()> {
         let image_failed = std::mem::take(&mut self.image_failed);
+        let redraw = std::mem::take(&mut self.redraw);
         if self.ready_for_next(now) {
             if self.handle.is_none() {
                 self.action = Action::Create;
@@ -315,6 +332,8 @@ impl NoticeOverlay {
                 self.action = Action::Hide;
             } else if image_failed {
                 return self.retry_image(visible.image.clone());
+            } else if redraw {
+                self.action = Action::Redraw(visible.image.clone());
             }
         }
         Ok(())
@@ -334,7 +353,7 @@ impl NoticeOverlay {
                 sort_order: u32::MAX,
                 visible_in_dashboard: true,
             },
-            (Action::Upload(image), Some(handle)) => {
+            (Action::Upload(image) | Action::Redraw(image), Some(handle)) => {
                 let pixels::Image {
                     width,
                     height,
@@ -379,6 +398,20 @@ impl NoticeOverlay {
                     return self.retry_image(image);
                 }
                 self.action = Action::Show(image);
+            }
+            Action::Redraw(mut image) => {
+                if result.is_err() || image_failed {
+                    if image.half_size {
+                        self.action = Action::Hide;
+                        return Err(io::Error::other(
+                            "VR 通知の画像を SteamVR に渡せませんでした。",
+                        ));
+                    }
+                    image.half_size = true;
+                    self.action = Action::Redraw(image);
+                } else if let Some(visible) = &mut self.visible {
+                    visible.image = image;
+                }
             }
             Action::Show(image) => {
                 if result.is_err() {

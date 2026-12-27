@@ -6,7 +6,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use std::{num::NonZeroU32, thread};
 
-use openut_bridge::Payload;
+use openut_bridge::{Packet, Payload, TrackingState};
 use openut_command::{CameraRate, FeatureSet, Report};
 use openut_dongle::record::RawReport;
 use openut_dongle::run::Stamp;
@@ -51,6 +51,7 @@ pub(super) struct Session {
     /// Log lines of the estimator and of the coordinator.
     pub(super) logs: Vec<String>,
     pub(super) commands: mpsc::Receiver<(u8, String)>,
+    packets: Vec<Packet>,
 }
 
 impl Session {
@@ -95,6 +96,7 @@ impl Session {
             rows: Vec::new(),
             logs: Vec::new(),
             commands,
+            packets: Vec::new(),
         };
         session.input(0, initial, None);
         session
@@ -139,6 +141,7 @@ impl Session {
         let estimates = self.pipeline.take_estimate_events();
         self.main.flush_with_est(at, motion, estimates);
         self.rows.extend(self.recorded.try_iter());
+        self.packets = packets;
     }
 
     pub(super) fn report(&mut self, report: RawReport) {
@@ -312,6 +315,64 @@ fn scene(t: f64) -> (Pose, [Pose; 3]) {
         rotation: torso,
     };
     (hmd, [waist, foot(-1.0), foot(1.0)])
+}
+
+#[test]
+fn publishing_a_display_language_keeps_the_live_connection_and_bridge_poses() {
+    use crate::config::UiLanguage;
+    use crate::language::{DisplayLanguage, DisplayState, Language};
+
+    fn tracked_pose(packets: &[Packet]) -> &Packet {
+        packets
+            .iter()
+            .find(|packet| matches!(packet.payload, Payload::Pose(pose) if pose.state == TrackingState::Tracked))
+            .expect("synthetic frame sent a tracked pose to the bridge")
+    }
+
+    let replay = |switch_language| {
+        let display = DisplayState::new();
+        display.publish(DisplayLanguage::default(), "Japanese fonts");
+        let mut session = Session::new(true);
+        session.connect(true);
+        session.frame(3_300_000, &[(0, TRACKED)]);
+        let before = std::mem::take(&mut session.packets);
+        let connections = session.tracking.current().connections;
+        assert!(connections[0].is_some());
+        assert!(session.commands.try_iter().count() > 0);
+
+        if switch_language {
+            let preference = UiLanguage::Manual(Language::En);
+            let language = preference.resolve(["ja-JP"], &[Language::Ja, Language::En]);
+            display.publish(
+                DisplayLanguage {
+                    language,
+                    preference,
+                    warning: None,
+                },
+                "English fonts",
+            );
+            assert_eq!(display.fonts(), Some((Language::En, "English fonts")));
+        }
+
+        session.frame(3_320_000, &[(0, TRACKED)]);
+        assert_eq!(session.tracking.current().connections, connections);
+        assert_eq!(session.commands.try_iter().count(), 0);
+        assert_eq!(
+            display.language().language,
+            if switch_language {
+                Language::En
+            } else {
+                Language::Ja
+            }
+        );
+        let first = tracked_pose(&before);
+        let next = tracked_pose(&session.packets);
+        assert_eq!(next.session, first.session);
+        assert_eq!(next.seq, first.seq + 1);
+        [before, session.packets]
+    };
+
+    assert_eq!(replay(true), replay(false));
 }
 
 /// The night of 12/24: the host at the waist leaves while the feet are tracked,

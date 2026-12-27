@@ -72,7 +72,7 @@ pub(super) fn cards(ui: &mut egui::Ui, language: Language, cards: &[Card]) {
             )
         {
             ui.ctx().open_url(egui::OpenUrl::new_tab(
-                openut::build_info::current().driver_guide_url(),
+                openut::build_info::current().driver_guide_url(language),
             ));
         }
     }

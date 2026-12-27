@@ -12,6 +12,7 @@ use super::view;
 mod console;
 #[cfg(test)]
 mod copy_screenshots;
+mod display_language;
 pub(super) mod fonts;
 pub(super) mod frame;
 
@@ -50,13 +51,14 @@ fn run_inner(
     state: &mut openut::early_error::DesktopState,
     instance: &openut::single_instance::DesktopGuard,
 ) -> Result<i32, AppFailure> {
+    let config = openut::paths::AppPaths::resolve(None, None).config;
+    let initial_fonts = display_language::start(config.as_deref())?;
     let session = Rc::new(WatchSession::spawn()?);
     let window_session = Rc::clone(&session);
     let display = Rc::new(RefCell::new(Display::new()));
     let window_display = Rc::clone(&display);
     let mut autostart = AutostartSettings::start(launch);
     let mut settings_open = false;
-    let config = openut::paths::AppPaths::resolve(None, None).config;
     let preferences = openut::config::ReleaseSettings::read(config.as_deref());
     let release_state = crate::ui::release::ReleaseState::new(
         false,
@@ -64,7 +66,7 @@ fn run_inner(
         preferences,
     );
     let release = Rc::new(RefCell::new(release::ReleaseDesktop::new(
-        config,
+        config.clone(),
         false,
         &release_state,
     )));
@@ -86,6 +88,7 @@ fn run_inner(
         egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([1000.0, 600.0]),
+        initial_fonts,
         move |ui, openings| {
             let language = openut::language::current();
             let mut settings = window_settings.borrow_mut();
@@ -114,6 +117,8 @@ fn run_inner(
                     ui,
                     render::settings::SettingsView {
                         language,
+                        selected_language: openut::language::display_language().preference,
+                        released_languages: openut::language::released(),
                         version: &version,
                         rows: settings_rows,
                         frequency: None,
@@ -123,6 +128,14 @@ fn run_inner(
                     &mut selected_autostart,
                 );
                 settings_open = !response.closed;
+                if let Some(preference) = response.display_language {
+                    display_language::select(
+                        ui.ctx(),
+                        config.as_deref(),
+                        preference,
+                        &mut settings,
+                    );
+                }
                 if let Some(action) = response.action {
                     release.action(language, action, &mut settings);
                     ui.ctx().request_repaint();
@@ -140,7 +153,8 @@ fn run_inner(
                         SettingRow::DesktopNotification => {
                             requested.desktop = selected_notify.desktop
                         }
-                        SettingRow::Startup
+                        SettingRow::Language
+                        | SettingRow::Startup
                         | SettingRow::EstimateMode
                         | SettingRow::PowerFrequency
                         | SettingRow::UpdateCheck

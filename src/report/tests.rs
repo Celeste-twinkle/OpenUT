@@ -823,3 +823,25 @@ fn this_run_inventory_keeps_serial_radio_and_wifi_values_after_a_disconnect() {
     assert!(output.contains("5842")); // the public frequency is not a password
     assert!(redactor.check(&output));
 }
+
+#[test]
+fn environment_records_only_the_effective_language_and_selection_mode() {
+    use crate::{config::UiLanguage, language::DisplayLanguage};
+
+    let env = Environment {
+        display_language: DisplayLanguage {
+            language: Language::En,
+            preference: UiLanguage::Manual(Language::En),
+            warning: None,
+        },
+        ..Environment::default()
+    };
+    let text = env.text(Some("[ui]\nlanguage = 'SYNTHETIC-PRIVATE'\n"));
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("表示言語"))
+            .collect::<Vec<_>>(),
+        ["表示言語　en（手動）"]
+    );
+    assert!(!text.contains("SYNTHETIC-PRIVATE"));
+}

@@ -113,7 +113,7 @@ pub(in crate::ui::desktop) fn notice(
             false,
         ) {
             ui.ctx().open_url(egui::OpenUrl::new_tab(
-                openut::build_info::current().driver_guide_url(),
+                openut::build_info::current().driver_guide_url(language),
             ));
         }
     }
@@ -492,7 +492,10 @@ fn newer(ui: &mut egui::Ui, language: Language, state: &ReleaseState) -> Option<
     let latest = state.displayed_release()?;
     let mut result = None;
     let feedback = inline(language, state.update_notice.as_slice());
-    let notes = latest.notes.as_deref().unwrap_or("");
+    let notes = latest
+        .notes
+        .as_ref()
+        .map_or("", |notes| notes.for_language(language));
     let notes_width = (ui.available_width() - 36.0).max(1.0);
     let notes_galley = ui
         .painter()
@@ -823,7 +826,7 @@ pub(super) fn version(
         false,
     ) {
         ui.ctx().open_url(egui::OpenUrl::new_tab(
-            openut::build_info::current().guide_url(),
+            openut::build_info::current().guide_url(language),
         ));
     }
     let license = row(links, 1);
