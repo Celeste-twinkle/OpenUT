@@ -1,0 +1,52 @@
+name: Bug report (English)
+description: Use this when OpenUT doesn't work as expected. You can also write in Chinese or Korean.
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. This repository is public. **Don't include serial numbers, wireless addresses, Wi-Fi names or passwords, or the name of your PC.**
+
+        You can also write in Chinese or Korean.
+  - type: input
+    id: version
+    attributes:
+      label: OpenUT version
+      description: Enter the number shown under "About" in Settings.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+      description: List the steps you took before the problem happened, in order.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened
+      description: Include the text shown on the screen, the state of the trackers, and the approximate time.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: false
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Your headset, the number of trackers, and whether VIVE Hub is installed.
+    validations:
+      required: false
+  - type: textarea
+    id: bundle
+    attributes:
+      label: Report file
+      description: Drag the zip file created under "Report a problem" in Settings here to attach it. Check its contents before you attach it.
+    validations:
+      required: false
