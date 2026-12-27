@@ -58,6 +58,8 @@ pub struct Item {
     pub place: String,
     pub when: String,
     pub args: Vec<String>,
+    /// Why this context does not require a glossary translation (avoid still applies).
+    pub glossary_skip: Option<String>,
     /// By language. Japanese is always here.
     pub texts: BTreeMap<String, String>,
 }
@@ -153,7 +155,12 @@ impl Catalog {
             .iter()
             .filter(|(name, _)| ![LANGUAGES, LOCK, GLOSSARY].contains(&name.as_str()))
             .map(|(name, text)| parse_file(name, text, &languages, &mut problems))
-            .collect();
+            .collect::<Vec<_>>();
+        if problems.is_empty()
+            && let Some(glossary) = sources.get(GLOSSARY)
+        {
+            crate::glossary::check(glossary, &files, &languages, &mut problems);
+        }
         if problems.is_empty() {
             Ok(Self {
                 languages,
@@ -206,7 +213,7 @@ impl Catalog {
 }
 
 /// Parse one file and return its tables in the order they are written.
-fn tables<'a>(
+pub(crate) fn tables<'a>(
     file: &str,
     text: &'a str,
     problems: &mut Vec<Problem>,
@@ -400,6 +407,7 @@ fn parse_item(
         place: String::new(),
         when: String::new(),
         args: Vec::new(),
+        glossary_skip: None,
         texts: BTreeMap::new(),
     };
     for (field, value) in table {
@@ -439,7 +447,7 @@ fn parse_item(
         match field.as_str() {
             "place" => item.place = value.into_owned(),
             "when" => item.when = value.into_owned(),
-            "glossary_skip" => {}
+            "glossary_skip" => item.glossary_skip = Some(value.into_owned()),
             _ => {
                 item.texts.insert(field, value.into_owned());
             }
@@ -538,7 +546,7 @@ fn placeholders(text: &str) -> Result<Vec<&str>, String> {
     Ok(names)
 }
 
-fn strings(value: DeValue<'_>) -> Option<Vec<String>> {
+pub(crate) fn strings(value: DeValue<'_>) -> Option<Vec<String>> {
     let DeValue::Array(values) = value else {
         return None;
     };

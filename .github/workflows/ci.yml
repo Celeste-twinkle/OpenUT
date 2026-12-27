@@ -43,6 +43,24 @@ jobs:
           OPENUT_SKIP_SCRIPT_TESTS: '1'
           OPENUT_VERIFY_UI_LAYOUT: ${{ runner.os == 'Windows' && '1' || '' }}
         run: bash .github/scripts/verify.sh
+      - name: Record Windows fonts and main-window allocations
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          OPENUT_FONT_EVIDENCE_DIR: ${{ runner.temp }}/openut-font-evidence
+          OPENUT_UI_CAPTURE_DIR: ${{ runner.temp }}/openut-font-evidence/previews
+          OPENUT_UI_CAPTURE_LANGUAGE: all
+        run: |
+          $fontTest = 'fonts::windows_evidence::lg5_windows_font_inventory_and_required_glyph_coverage'
+          $windowTest = 'ui::desktop::copy_screenshots::lg5_windows_main_window_memory_matches_the_old_japanese_loader'
+          $tests = @(cargo test --locked --all-features --lib -- --list)
+          if ($LASTEXITCODE -ne 0 -or "$fontTest`: test" -cnotin $tests) { throw 'Font inventory test is missing.' }
+          cargo test --locked --all-features --lib $fontTest -- --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Font inventory test failed.' }
+          $tests = @(cargo test --locked --all-features --bin openut -- --list)
+          if ($LASTEXITCODE -ne 0 -or "$windowTest`: test" -cnotin $tests) { throw 'Window allocation test is missing.' }
+          cargo test --locked --all-features --bin openut $windowTest -- --exact --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'Window allocation test failed.' }
       - name: Check Rust arguments in the actual Inno parser
         if: runner.os == 'Windows'
         shell: pwsh
@@ -52,6 +70,15 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or "$test`: test" -cnotin $tests) { throw 'Native Inno test is missing.' }
           cargo test --locked --all-features --lib $test -- --ignored --exact
           if ($LASTEXITCODE -ne 0) { throw 'Native Inno argument test failed.' }
+
+      - name: Upload Windows font evidence
+        if: always() && runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: openut-windows-font-evidence
+          path: ${{ runner.temp }}/openut-font-evidence/**/*.json
+          if-no-files-found: warn
+          retention-days: 30
 
   scripts:
     name: hand-off scripts

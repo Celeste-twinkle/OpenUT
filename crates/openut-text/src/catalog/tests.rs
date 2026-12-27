@@ -261,11 +261,15 @@ fn files_that_are_not_texts_and_the_glossary_reason_are_accepted() {
     let text = format!("{GOOD}glossary_skip = \"文の都合\"\n");
     let catalog = parse_files(&[
         (LANGUAGES, LANGUAGE_LIST),
-        (GLOSSARY, "[[term]]\nja = \"ドングル\"\n"),
+        (GLOSSARY, "[term]\nja = [\"ドングル\"]\nen = \"dongle\"\n"),
         ("screen.toml", &text),
     ])
     .unwrap();
     assert_eq!(catalog.files.len(), 1);
+    assert_eq!(
+        catalog.files[0].items[0].glossary_skip.as_deref(),
+        Some("文の都合")
+    );
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Desktop presentation of the live tracker setup snapshot.
 
+#[cfg(test)]
 use super::text::wrap_phrases;
 use openut::language::Language;
 use openut::text;
@@ -150,7 +151,9 @@ fn header(
         .buttons
         .iter()
         .map(|button| {
-            (text_width(ui.painter(), button.action.label(language), 14.0, true) + 28.0).max(78.0)
+            (text_width(ui.painter(), button.action.label(language), 14.0, true)
+                + if language == Language::Ja { 28.0 } else { 32.0 })
+            .max(78.0)
         })
         .collect();
     let buttons_width =
@@ -352,7 +355,7 @@ fn stage_panel(
     let square = Rect::from_min_size(pos2(inner.right() - edge, inner.top()), Vec2::splat(edge));
     let left_width = (inner.width() - edge - 40.0).max(1.0);
     let left = Rect::from_min_size(inner.min, vec2(left_width, inner.height()));
-    let instruction_bottom = instructions(ui, left, view.step, screen, animations);
+    let instruction_bottom = instructions(language, ui, left, view.step, screen, animations);
 
     if let Some(room) = screen.room {
         // A tracking-loss hint can wrap below an intro's three-line heading.
@@ -402,7 +405,14 @@ fn stage_panel(
 }
 
 #[cfg(windows)]
-fn instructions(ui: &egui::Ui, rect: Rect, step: u8, screen: &Screen, animations: bool) -> f32 {
+fn instructions(
+    language: Language,
+    ui: &egui::Ui,
+    rect: Rect,
+    step: u8,
+    screen: &Screen,
+    animations: bool,
+) -> f32 {
     let p = ui.painter();
     let mut x = rect.left();
     if screen.mark != Mark::None {
@@ -416,7 +426,7 @@ fn instructions(ui: &egui::Ui, rect: Rect, step: u8, screen: &Screen, animations
         x += 44.0;
     }
     let width = (rect.right() - x).max(1.0);
-    let heading = wrapped(p, &screen.heading, width, 30.0, true, INK, 42.0);
+    let heading = wrapped(language, p, &screen.heading, width, 30.0, true, INK, 42.0);
     let at = pos2(x, rect.top());
     let heading_bottom = at.y + heading.size().y;
     show_galley(ui, "instruction", at, heading, INK, &screen.heading);
@@ -428,13 +438,14 @@ fn instructions(ui: &egui::Ui, rect: Rect, step: u8, screen: &Screen, animations
             (10.0, 22.0, 30.0, INK_2)
         };
         let at = pos2(x, bottom + gap);
-        let detail_galley = wrapped(p, detail, width, size, false, color, line);
+        let detail_galley = wrapped(language, p, detail, width, size, false, color, line);
         bottom = at.y + detail_galley.size().y;
         show_galley(ui, "detail", at, detail_galley, color, detail);
     }
     if let Some(hint) = screen.hint {
         let at = pos2(rect.left(), bottom + 24.0);
         let galley = wrapped(
+            language,
             p,
             hint,
             (rect.width() - 62.0).max(1.0),
@@ -514,7 +525,9 @@ fn text_format(size: f32, bold: bool, color: Color32, line: f32) -> egui::TextFo
 }
 
 #[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
 fn wrapped(
+    language: Language,
     painter: &Painter,
     text: &str,
     width: f32,
@@ -524,7 +537,7 @@ fn wrapped(
     line: f32,
 ) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
-    let wrapped = wrap_phrases(text, width, |candidate| {
+    let wrapped = super::text::wrap_for(language, text, width, |candidate| {
         text_width(painter, candidate, size, bold)
     });
     job.append(&wrapped, 0.0, text_format(size, bold, color, line));

@@ -1,7 +1,7 @@
 //! Exit choices stay local to the window until the user explicitly requests power-off.
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Id, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, vec2,
+    self, Align2, Color32, FontId, Id, Key, Margin, Modifiers, Rect, Sense, Stroke, vec2,
 };
 use openut::language::Language;
 use openut::run::exit_io::{ExitSnapshot, ExitStage};
@@ -142,6 +142,7 @@ impl Dialog {
                 Phase::Choosing { power_off } => {
                     heading(
                         ui,
+                        language,
                         if power_off {
                             dialogs::trackers_are_on(language)
                         } else {
@@ -175,7 +176,7 @@ impl Dialog {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         ui.add(egui::Spinner::new().size(20.0).color(INK_2));
-                        heading(ui, common::powering_off(language));
+                        heading(ui, language, common::powering_off(language));
                     });
                     ui.ctx()
                         .request_repaint_after(std::time::Duration::from_millis(80));
@@ -184,6 +185,7 @@ impl Dialog {
                 Phase::Failed => {
                     heading(
                         ui,
+                        language,
                         &match self.failures.len() {
                             1 => dialogs::power_off_failed_one(language, 1),
                             count => dialogs::power_off_failed_many(language, count),
@@ -197,15 +199,18 @@ impl Dialog {
                         .show(ui, |ui| {
                             ui.set_width(CONTENT - 24.0);
                             for failure in &self.failures {
-                                failure_row(ui, &failure.name(language));
+                                failure_row(ui, language, &failure.name(language));
                             }
                         });
                     ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(common::use_power_button(language))
-                            .font(font(14.0, false))
-                            .color(INK_2)
-                            .line_height(Some(20.0)),
+                    super::render::dialog_label(
+                        ui,
+                        language,
+                        common::use_power_button(language),
+                        14.0,
+                        false,
+                        INK_2,
+                        Some(20.0),
                     );
                     ui.add_space(24.0);
                     buttons(
@@ -260,16 +265,15 @@ fn font(size: f32, bold: bool) -> FontId {
     )
 }
 
-fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .font(font(16.0, true))
-            .color(INK)
-            .line_height(Some(22.0)),
-    );
+fn heading(ui: &mut egui::Ui, language: Language, text: &str) {
+    super::render::dialog_label(ui, language, text, 16.0, true, INK, Some(22.0));
 }
 
-fn failure_row(ui: &mut egui::Ui, name: &str) {
+fn failure_row(ui: &mut egui::Ui, language: Language, name: &str) {
+    if language != Language::Ja {
+        super::render::dialog_label(ui, language, name, 14.0, false, INK, Some(24.0));
+        return;
+    }
     // The serial tail moves to a line of its own when the name does not fit.
     let (prefix, tail) = name
         .find(['（', '('])

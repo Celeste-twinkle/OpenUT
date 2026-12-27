@@ -111,7 +111,7 @@ pub(super) fn draw(
                 ui.add_space(4.0);
                 for notice in &view.notices {
                     ui.add_space(8.0);
-                    notice_row(ui, notice, view.greyed);
+                    notice_row(ui, view.language, notice, view.greyed);
                 }
             }
 
@@ -130,7 +130,7 @@ pub(super) fn draw(
                             first_notice = false;
                         }
                         ui.add_space(8.0);
-                        notice_row(ui, &notice, false);
+                        notice_row(ui, view.language, &notice, false);
                     }
                 }
             }
@@ -189,11 +189,23 @@ pub(super) fn draw(
 
 fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
     let width = ui.available_width();
-    let button_width = if view.pick_folder { 148.0 } else { 0.0 };
+    let folder_button_width = button_width(
+        view.language,
+        ui.painter(),
+        main_window::choose_folder(view.language),
+        128.0,
+        34.0,
+    );
+    let button_width = if view.pick_folder {
+        folder_button_width + 20.0
+    } else {
+        0.0
+    };
     let message_width = (width - 168.0 - 296.0 - 42.0 - button_width).max(1.0);
     let message = view.line.as_ref().map(|line| {
         (
             wrap(
+                view.language,
                 ui.painter(),
                 &line.headline,
                 message_width,
@@ -201,9 +213,17 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
                 line.tone.is_some(),
                 INK,
             ),
-            line.action
-                .as_deref()
-                .map(|action| wrap(ui.painter(), action, message_width, 14.0, false, INK)),
+            line.action.as_deref().map(|action| {
+                wrap(
+                    view.language,
+                    ui.painter(),
+                    action,
+                    message_width,
+                    14.0,
+                    false,
+                    INK,
+                )
+            }),
         )
     });
     let message_height = message.as_ref().map_or(0.0, |(headline, action)| {
@@ -275,8 +295,17 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
     }
 
     if view.pick_folder {
-        let button =
-            Rect::from_min_size(pos2(dongle_start - 148.0, center - 17.0), vec2(128.0, 34.0));
+        let button = Rect::from_min_size(
+            pos2(
+                if view.language == Language::Ja {
+                    dongle_start - 148.0
+                } else {
+                    dongle_start - folder_button_width - 20.0
+                },
+                center - 17.0,
+            ),
+            vec2(folder_button_width, 34.0),
+        );
         pill(
             ui,
             button,
@@ -289,17 +318,25 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
     }
 }
 
-fn notice_row(ui: &mut egui::Ui, notice: &ActionText, greyed: bool) {
+fn notice_row(ui: &mut egui::Ui, language: Language, notice: &ActionText, greyed: bool) {
     let width = ui.available_width();
     let text_width = (width - 60.0).max(1.0);
     let p = ui.painter();
     let (tone, indicator, text) = style::notice(notice.tone, greyed);
     let text_color = color(text);
-    let headline = wrap(p, &notice.headline, text_width, 14.0, true, text_color);
+    let headline = wrap(
+        language,
+        p,
+        &notice.headline,
+        text_width,
+        14.0,
+        true,
+        text_color,
+    );
     let action = notice
         .action
         .as_ref()
-        .map(|action| wrap(p, action, text_width, 14.0, false, text_color));
+        .map(|action| wrap(language, p, action, text_width, 14.0, false, text_color));
     let inline = action
         .as_ref()
         .is_some_and(|action| headline.size().x + action.size().x + 16.0 <= text_width);
@@ -375,9 +412,17 @@ fn operations(
             false,
             INK,
         );
+        let button_width = button_width(language, ui.painter(), button, 132.0, 34.0);
         let bounds = Rect::from_min_size(
-            pos2(card.right() - 141.0, card.top() + 9.0),
-            vec2(132.0, 34.0),
+            pos2(
+                if language == Language::Ja {
+                    card.right() - 141.0
+                } else {
+                    card.right() - button_width - 9.0
+                },
+                card.top() + 9.0,
+            ),
+            vec2(button_width, 34.0),
         );
         let (visible, enabled) = if i == 0 {
             (pairing_mode, open_available)
@@ -425,6 +470,69 @@ fn operations(
         .circle_stroke(center, 2.8, Stroke::new(1.6, color));
     focus_ring(ui.painter(), settings, response.has_focus());
     response.clicked().then_some(Action::Settings)
+}
+
+/// Preserve Japanese dimensions; other languages reserve the measured label.
+pub(in crate::ui) fn button_width(
+    language: Language,
+    painter: &Painter,
+    text: &str,
+    current: f32,
+    height: f32,
+) -> f32 {
+    if language == Language::Ja {
+        return current;
+    }
+    current.max(
+        painter
+            .layout_no_wrap(text.to_owned(), font(14.0, true), INK)
+            .size()
+            .x
+            + if height <= 30.0 { 28.0 } else { 32.0 },
+    )
+}
+
+/// Explicit line breaks keep egui from choosing different language boundaries.
+pub(in crate::ui) fn dialog_text(
+    ui: &egui::Ui,
+    language: Language,
+    text: &str,
+    size: f32,
+    bold: bool,
+) -> String {
+    if language == Language::Ja {
+        return text.to_owned();
+    }
+    crate::ui::text::wrap_for(language, text, ui.available_width(), |candidate| {
+        ui.painter()
+            .layout_no_wrap(candidate.to_owned(), font(size, bold), INK)
+            .size()
+            .x
+    })
+}
+
+/// Explicit newline layout for translated dialogs; Japanese keeps egui's old path.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn dialog_label(
+    ui: &mut egui::Ui,
+    language: Language,
+    text: &str,
+    size: f32,
+    bold: bool,
+    color: Color32,
+    line_height: Option<f32>,
+) {
+    let text = dialog_text(ui, language, text, size, bold);
+    let rich = RichText::new(text)
+        .font(font(size, bold))
+        .color(color)
+        .line_height(line_height);
+    let label = egui::Label::new(rich);
+    ui.add(if language == Language::Ja {
+        label
+    } else {
+        label.extend()
+    });
 }
 
 pub(in crate::ui) fn pill(
@@ -540,7 +648,7 @@ fn table(
             for (row_index, device) in view.devices.iter().enumerate() {
                 let row = ui
                     .push_id(row_index, |ui| {
-                        tracker_row(ui, device, view.greyed, width, name_width)
+                        tracker_row(ui, view.language, device, view.greyed, width, name_width)
                     })
                     .inner;
 
@@ -586,6 +694,7 @@ fn table(
 
 fn tracker_row(
     ui: &mut egui::Ui,
+    language: Language,
     entry: &DeviceView<'_>,
     greyed: bool,
     width: f32,
@@ -652,10 +761,15 @@ fn tracker_row(
     let height = 60.0_f32.max(20.0 + content_height);
     let advice_ink = if greyed { MUTED } else { INK };
     let advice_width = (name_width + 341.0).max(1.0);
-    let advice = entry
-        .row_advice
-        .as_ref()
-        .map(|advice| RowAdviceLayout::new(p, advice, (advice_width - 24.0).max(1.0), advice_ink));
+    let advice = entry.row_advice.as_ref().map(|advice| {
+        RowAdviceLayout::new(
+            language,
+            p,
+            advice,
+            (advice_width - 24.0).max(1.0),
+            advice_ink,
+        )
+    });
     let advice_height = advice.as_ref().map_or(0.0, |advice| 14.0 + advice.height);
     let (allocated, _) =
         ui.allocate_exact_size(vec2(width, height + advice_height), Sense::hover());
@@ -749,9 +863,15 @@ struct RowAdviceLayout {
 }
 
 impl RowAdviceLayout {
-    fn new(p: &Painter, advice: &ActionText, width: f32, color: Color32) -> Self {
+    fn new(
+        language: Language,
+        p: &Painter,
+        advice: &ActionText,
+        width: f32,
+        color: Color32,
+    ) -> Self {
         let layout = |text: &str, bold| {
-            let mut job = (*wrap(p, text, width, 14.0, bold, color).job).clone();
+            let mut job = (*wrap(language, p, text, width, 14.0, bold, color).job).clone();
             for section in &mut job.sections {
                 section.format.line_height = Some(20.0);
             }
@@ -873,6 +993,7 @@ pub(in crate::ui::desktop) fn hover_text(response: egui::Response, text: &str) -
 }
 
 fn wrap(
+    language: Language,
     p: &Painter,
     text: &str,
     width: f32,
@@ -881,7 +1002,7 @@ fn wrap(
     color: Color32,
 ) -> std::sync::Arc<egui::Galley> {
     let font = font(size, bold);
-    let wrapped = crate::ui::text::wrap_phrases(text, width, |candidate| {
+    let wrapped = crate::ui::text::wrap_for(language, text, width, |candidate| {
         p.layout_no_wrap(candidate.to_owned(), font.clone(), color)
             .size()
             .x

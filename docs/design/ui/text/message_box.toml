@@ -45,6 +45,7 @@ en = "Starting OpenUT when Windows starts works only on Windows"
 [native_cleanup]
 place = "起動のメッセージボックス。理由の行"
 when = "ウィンドウの終了処理が失敗したか、終了の結果を受け取れなかったとき"
+glossary_skip = "ウィンドウの処理が途中で終わったことを表し、アプリを終了する操作ではないため。"
 ja = "ウィンドウの処理が途中で終了しました。"
 en = "The window operation ended unexpectedly."
 

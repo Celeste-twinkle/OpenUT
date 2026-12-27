@@ -43,3 +43,28 @@ fn the_language_type_carries_the_list() {
     assert_eq!(Language::ZhHans.guide(), "docs/guide/en");
     assert_eq!(Language::ZhHans.installer(), "chinesesimplified");
 }
+
+#[test]
+fn generated_glyph_tables_and_translation_counts_match_each_language() {
+    assert_eq!(Language::ALL.map(Language::index), [0, 1, 2, 3]);
+    for language in Language::ALL {
+        let all = text::font_characters(language);
+        assert!((' '..='~').all(|letter| all.contains(letter)));
+        assert!(!all.chars().any(char::is_control));
+        for table in [text::report::FONT_CHARACTERS, text::screen::FONT_CHARACTERS] {
+            assert!(
+                table[language.index()]
+                    .chars()
+                    .all(|letter| all.contains(letter))
+            );
+        }
+    }
+    assert_eq!(text::translation_counts(Language::Ja), (3, 3));
+    assert_eq!(text::translation_counts(Language::En), (3, 3));
+    assert_eq!(text::translation_counts(Language::ZhHans), (2, 2));
+    assert_eq!(text::translation_counts(Language::Ko), (0, 2));
+    assert_eq!(text::fallback_count(Language::Ja), 0);
+    assert_eq!(text::fallback_count(Language::Ko), 3);
+    assert!(text::font_characters(Language::Ko).is_ascii());
+    assert!(text::screen::FONT_CHARACTERS[Language::Ja.index()].contains('棚'));
+}

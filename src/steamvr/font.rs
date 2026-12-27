@@ -1,33 +1,57 @@
 //! Font selection shared by SteamVR overlays.
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use crate::language::Language;
 
 use fontdue::{Font, FontSettings};
 
 pub(crate) fn system_fonts_dir() -> Option<PathBuf> {
-    let windows = env::var_os("WINDIR")
-        .filter(|path| !path.is_empty())
-        .or_else(|| env::var_os("SystemRoot").filter(|path| !path.is_empty()))?;
-    Some(PathBuf::from(windows).join("Fonts"))
+    crate::fonts::system_fonts_dir()
 }
 
+// Unreleased languages may have an ASCII-only requirement set. Still select
+// their own named language face, rather than inferring CJK coverage from ASCII.
+#[cfg(windows)]
+pub(crate) fn read_font_for(path: &Path, language: Language) -> Option<Font> {
+    read_required(path, language, crate::text::font_characters(language))
+}
+
+#[cfg(test)]
 pub(crate) fn read_font(path: &Path, required: &str) -> Option<Font> {
-    // Prefer the named UI face in its collection regardless of face order.
-    [
-        ("yugothm.ttc", "Yu Gothic UI"),
-        ("meiryo.ttc", "Meiryo"),
-        ("msgothic.ttc", "MS Gothic"),
-    ]
-    .into_iter()
-    .find_map(|(file, family)| {
-        let bytes = fs::read(path.join(file)).ok()?;
-        load_font(&bytes, family, required)
-    })
+    read_required(path, Language::Ja, required)
+}
+
+fn read_required(path: &Path, language: Language, required: &str) -> Option<Font> {
+    crate::fonts::candidates(language)
+        .iter()
+        .find_map(|candidate| {
+            let bytes = fs::read(path.join(candidate.regular)).ok()?;
+            if language == Language::Ja {
+                // Preserve the old Japanese collection fallback as well as its
+                // renderer-specific Meiryo family name.
+                load_font(&bytes, candidate.overlay_family, required)
+            } else {
+                load_named_font(&bytes, candidate.overlay_family, required)
+            }
+        })
+}
+
+pub(crate) fn load_named_font(bytes: &[u8], family: &str, required: &str) -> Option<Font> {
+    load_collection(bytes, family, required, false)
 }
 
 pub(crate) fn load_font(bytes: &[u8], family: &str, required: &str) -> Option<Font> {
+    load_collection(bytes, family, required, true)
+}
+
+fn load_collection(
+    bytes: &[u8],
+    family: &str,
+    required: &str,
+    allow_fallback: bool,
+) -> Option<Font> {
     let count = if let [b't', b't', b'c', b'f', _, _, _, _, a, b, c, d, ..] = bytes {
         u32::from_be_bytes([*a, *b, *c, *d]).min(32)
     } else {
@@ -55,5 +79,5 @@ pub(crate) fn load_font(bytes: &[u8], family: &str, required: &str) -> Option<Fo
         }
         fallback.get_or_insert(font);
     }
-    fallback
+    allow_fallback.then_some(fallback).flatten()
 }

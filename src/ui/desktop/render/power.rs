@@ -147,12 +147,13 @@ pub(in crate::ui::desktop) fn reason(
         );
     let response = super::super::frame::show_modal(ui, response, |ui| {
         ui.set_width(392.0);
-        ui.label(RichText::new(title).font(font(16.0, true)).color(INK));
+        super::dialog_label(ui, language, title, 16.0, true, INK, None);
         ui.add_space(6.0);
-        ui.label(RichText::new(body).font(font(14.0, false)).color(INK_2));
+        super::dialog_label(ui, language, body, 14.0, false, INK_2, None);
         ui.add_space(24.0);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-        let button = Rect::from_min_size(row.right_top() - vec2(88.0, 0.0), vec2(88.0, 34.0));
+        let width = super::button_width(language, ui.painter(), close, 88.0, 34.0);
+        let button = Rect::from_min_size(row.right_top() - vec2(width, 0.0), vec2(width, 34.0));
         let clicked = pill(ui, button, close, true, true);
         if focus {
             ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(close)));

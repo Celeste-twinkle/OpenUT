@@ -1,15 +1,19 @@
-//! Rasterize the SteamVR notice with a caller-provided Japanese font.
+//! Rasterize a SteamVR notice with a caller-provided language font.
 
 use std::collections::BTreeMap;
 use std::io;
 
+use crate::language::Language;
+
+// Keep the old test helper backed by the generated Japanese requirement set.
+#[cfg(test)]
+pub(super) const REQUIRED: &str = crate::text::notice::FONT_CHARACTERS[Language::Ja.index()];
+
 use fontdue::{Font, Metrics};
 
-pub(super) const REQUIRED: &str = concat!(
-    "トラッカー★マークの電池が少なくなっています（…残り%）充電してくださいほか件",
-    "の接続が切れました電源ボタンを押して、電源を入れてください",
-    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-"
-);
+pub(super) fn required_characters(language: Language) -> &'static str {
+    crate::text::notice::FONT_CHARACTERS[language.index()]
+}
 
 const WIDTH: usize = 1120;
 const TEXT_X: usize = 136;
@@ -25,7 +29,6 @@ const PANEL: [u8; 4] = [0x1e, 0x22, 0x28, 240];
 const HEADLINE_INK: [u8; 3] = [0xf3, 0xf6, 0xfa];
 const ACTION_INK: [u8; 3] = [0xc3, 0xce, 0xdc];
 const FAULT: [u8; 3] = [0xff, 0x72, 0x66];
-const NO_START: &str = "、。，．）」』ー…ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ";
 
 /// The sign beside the headline. Each notice has its own shape.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,17 +45,24 @@ pub(super) struct Image {
 }
 
 pub(super) struct NoticeFont {
+    pub(super) language: Language,
     full: RasterSize,
     half: RasterSize,
 }
 
 impl NoticeFont {
+    #[cfg(test)]
     pub(super) fn new(font: Font) -> Self {
+        Self::new_for(Language::Ja, font)
+    }
+
+    pub(super) fn new_for(language: Language, font: Font) -> Self {
         // Retain only the glyphs the notices can display. A parsed
-        // Japanese face can otherwise keep tens of thousands of glyphs resident.
+        // CJK face can otherwise keep tens of thousands of glyphs resident.
         Self {
-            full: RasterSize::new(&font, 1.0),
-            half: RasterSize::new(&font, 0.5),
+            language,
+            full: RasterSize::new(&font, language, 1.0),
+            half: RasterSize::new(&font, language, 0.5),
         }
     }
 }
@@ -63,10 +73,10 @@ struct RasterSize {
 }
 
 impl RasterSize {
-    fn new(font: &Font, scale: f32) -> Self {
+    fn new(font: &Font, language: Language, scale: f32) -> Self {
         Self {
-            headline: RasterFont::new(font, HEADLINE_SIZE * scale),
-            action: RasterFont::new(font, ACTION_SIZE * scale),
+            headline: RasterFont::new(font, language, HEADLINE_SIZE * scale),
+            action: RasterFont::new(font, language, ACTION_SIZE * scale),
         }
     }
 }
@@ -78,9 +88,9 @@ struct RasterFont {
 }
 
 impl RasterFont {
-    fn new(font: &Font, size: f32) -> Self {
+    fn new(font: &Font, language: Language, size: f32) -> Self {
         let mut glyphs = BTreeMap::new();
-        for character in REQUIRED.chars() {
+        for character in required_characters(language).chars() {
             glyphs
                 .entry(character)
                 .or_insert_with(|| font.rasterize(character, size));
@@ -110,7 +120,19 @@ pub(super) fn render(
     render_notice(font, headline, action, Mark::Battery(None), half_size)
 }
 
+#[cfg(test)]
 pub(super) fn render_notice(
+    font: Option<&NoticeFont>,
+    headline: &[&str],
+    action: &[&str],
+    mark: Mark,
+    half_size: bool,
+) -> io::Result<Image> {
+    render_notice_for(Language::Ja, font, headline, action, mark, half_size)
+}
+
+pub(super) fn render_notice_for(
+    language: Language,
     font: Option<&NoticeFont>,
     headline: &[&str],
     action: &[&str],
@@ -119,20 +141,28 @@ pub(super) fn render_notice(
 ) -> io::Result<Image> {
     let font =
         font.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Japanese font missing"))?;
+    if font.language != language {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "SteamVR notice font language mismatch",
+        ));
+    }
     let divisor = if half_size { 2 } else { 1 };
     let scale = 1.0 / divisor as f32;
     let font = if half_size { &font.half } else { &font.full };
     let text_width = TEXT_WIDTH as f32 * scale;
-    let headlines = wrap(headline, text_width, |c| {
+    let headlines = wrap_for(language, headline, text_width, |c| {
         font.headline.glyph(c).0.advance_width
     });
-    if headlines.is_empty() {
+    if headlines.is_empty() || headlines.iter().all(String::is_empty) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "SteamVR notice headline is empty",
         ));
     }
-    let actions = wrap(action, text_width, |c| font.action.glyph(c).0.advance_width);
+    let actions = wrap_for(language, action, text_width, |c| {
+        font.action.glyph(c).0.advance_width
+    });
     let headline_height = HEADLINE_LINE.checked_mul(headlines.len());
     let action_height = if actions.is_empty() {
         Some(0)
@@ -174,75 +204,24 @@ pub(super) fn render_notice(
     Ok(image)
 }
 
+#[cfg(test)]
 fn wrap(phrases: &[&str], width: f32, advance: impl Fn(char) -> f32) -> Vec<String> {
-    let measure = |text: &str| text.chars().map(&advance).sum::<f32>();
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut used = 0.0;
-    for phrase in phrases {
-        let phrase_width = measure(phrase);
-        if used + phrase_width <= width {
-            line.push_str(phrase);
-            used += phrase_width;
-        } else if phrase_width <= width {
-            lines.push(std::mem::take(&mut line));
-            line.push_str(phrase);
-            used = phrase_width;
-        } else {
-            for (index, character) in phrase.char_indices() {
-                let advance_width = advance(character);
-                if !line.is_empty() && used + advance_width > width {
-                    let next = &phrase[index..];
-                    let split = carry_start(&line, next, width, &measure);
-                    let split = if measure(&line[split..]) + advance_width <= width {
-                        split
-                    } else {
-                        line.len()
-                    };
-                    let carry = line.split_off(split);
-                    lines.push(std::mem::replace(&mut line, carry));
-                    used = measure(&line);
-                }
-                line.push(character);
-                used += advance_width;
-            }
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
+    wrap_for(Language::Ja, phrases, width, advance)
 }
 
-fn serial_character(character: char) -> bool {
-    character.is_ascii_alphanumeric() || character == '-'
-}
-
-fn carry_start(line: &str, next: &str, width: f32, measure: &impl Fn(&str) -> f32) -> usize {
-    let trailing = line.trim_end_matches(serial_character).len();
-    let leading = next.len() - next.trim_start_matches(serial_character).len();
-    let mut split = line.len();
-    if leading > 0 && trailing > 0 && trailing < line.len() {
-        let run_width = measure(&line[trailing..]) + measure(&next[..leading]);
-        if run_width <= width {
-            split = trailing;
-        }
-    }
-    while line[split..]
-        .chars()
-        .chain(next.chars())
-        .next()
-        .is_some_and(|character| NO_START.contains(character))
-    {
-        let Some((index, _)) = line[..split].char_indices().next_back() else {
-            break;
-        };
-        if index == 0 {
-            break;
-        }
-        split = index;
-    }
-    split
+fn wrap_for(
+    language: Language,
+    phrases: &[&str],
+    width: f32,
+    advance: impl Fn(char) -> f32,
+) -> Vec<String> {
+    crate::text_wrap::wrap(
+        language,
+        crate::text_wrap::JapanesePolicy::Notice,
+        phrases,
+        width,
+        |text| text.chars().map(&advance).sum(),
+    )
 }
 
 struct TextStyle<'a> {
@@ -417,7 +396,7 @@ fn blend(pixel: &mut [u8], color: [u8; 3], alpha: u8) {
 pub(super) fn test_font() -> NoticeFont {
     fn face(advance_width: f32) -> RasterFont {
         RasterFont {
-            glyphs: REQUIRED
+            glyphs: required_characters(Language::Ja)
                 .chars()
                 .map(|c| {
                     (
@@ -447,6 +426,7 @@ pub(super) fn test_font() -> NoticeFont {
         }
     }
     NoticeFont {
+        language: Language::Ja,
         full: RasterSize {
             headline: face(26.0),
             action: face(22.0),
@@ -467,7 +447,14 @@ mod tests {
 
     #[test]
     fn missing_or_invalid_font_is_rejected() {
-        assert!(font::load_font(b"not a font", "Yu Gothic UI", REQUIRED).is_none());
+        assert!(
+            font::load_font(
+                b"not a font",
+                "Yu Gothic UI",
+                required_characters(Language::Ja)
+            )
+            .is_none()
+        );
         let error = render(None, &["電池"], &[], false).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
@@ -687,13 +674,124 @@ mod tests {
     }
 
     #[test]
+    fn notice_wrap_adapter_uses_the_explicit_language() {
+        let mut english = test_font();
+        english.language = Language::En;
+        assert_eq!(
+            render_notice_for(
+                Language::En,
+                Some(&english),
+                &[],
+                &[],
+                Mark::Battery(None),
+                false
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            render_notice_for(
+                Language::En,
+                Some(&test_font()),
+                &["text"],
+                &[],
+                Mark::Battery(None),
+                false
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            wrap_for(Language::En, &["word one next"], 8.0, |_| 1.0),
+            ["word one", "next"]
+        );
+        assert_eq!(
+            wrap_for(Language::Ko, &["긴 단어 출력"], 5.0, |_| 1.0),
+            ["긴 단어", "출력"]
+        );
+        assert_eq!(
+            wrap_for(Language::En, &["A\u{00a0}B C"], 3.0, |_| 1.0),
+            ["A\u{00a0}B", "C"]
+        );
+    }
+
+    #[test]
+    fn generated_notice_characters_cover_all_released_battery_name_and_count_forms() {
+        use openut_core::rules::RuleId;
+        use openut_core::tracker::{HubNumber, TrackerLabel};
+        let labels = [
+            TrackerLabel {
+                hub_number: Some(HubNumber(2)),
+                serial_tail: Some("AB-1234".into()),
+                host: false,
+            },
+            TrackerLabel {
+                hub_number: None,
+                serial_tail: Some("AB-1234".into()),
+                host: false,
+            },
+            TrackerLabel {
+                hub_number: None,
+                serial_tail: None,
+                host: true,
+            },
+            TrackerLabel::default(),
+        ];
+        let mut cases = 0;
+        for language in Language::ALL
+            .into_iter()
+            .filter(|language| language.released())
+        {
+            let required = required_characters(language);
+            for label in &labels {
+                for percent in [None, Some(18)] {
+                    for others in [0, 1, 2] {
+                        let mut notice = crate::notify::message::tests::notice(RuleId::B1);
+                        notice.target = label.clone();
+                        notice.battery_percent = percent;
+                        notice.other_count = others;
+                        let text =
+                            crate::notify::message::grouped_text(language, &notice, 60, false)
+                                .unwrap();
+                        assert!(
+                            text.headline
+                                .chars()
+                                .chain(text.action.as_deref().unwrap_or_default().chars())
+                                .filter(|character| !character.is_control())
+                                .all(|character| required.contains(character))
+                        );
+                        cases += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            cases,
+            Language::ALL
+                .into_iter()
+                .filter(|language| language.released())
+                .count()
+                * 24
+        );
+        for character in ['…', '★', 'ク', 'マ', 'ー'] {
+            assert!(required_characters(Language::Ja).contains(character));
+        }
+    }
+
+    #[test]
     fn renders_full_and_half_size_and_wraps_a_long_headline() {
         let font = font::system_fonts_dir()
-            .and_then(|path| font::read_font(&path, REQUIRED))
+            .and_then(|path| font::read_font(&path, required_characters(Language::Ja)))
             .or_else(|| {
                 let bytes =
                     fs::read("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc").ok()?;
-                font::load_font(&bytes, "Noto Sans CJK JP", REQUIRED)
+                font::load_font(
+                    &bytes,
+                    "Noto Sans CJK JP",
+                    required_characters(Language::Ja),
+                )
             });
         let Some(font) = font else {
             eprintln!("skipped notice raster test because no local Japanese font is available");
@@ -710,7 +808,7 @@ mod tests {
             assert!(
                 face.glyphs
                     .keys()
-                    .all(|&character| REQUIRED.contains(character))
+                    .all(|&character| required_characters(Language::Ja).contains(character))
             );
             coverage_bytes += face
                 .glyphs

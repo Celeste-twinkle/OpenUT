@@ -93,10 +93,21 @@ pub(in crate::ui::desktop) fn notice(
             INK_2,
         );
         let y = top + (value.text.lines().count().saturating_sub(1)) as f32 * 20.0 - 5.0;
-        let x = (panel.left() + 44.0 + galley.size().x + 4.0).min(panel.right() - 118.0);
+        let width = super::super::button_width(
+            language,
+            ui.painter(),
+            common::open_steps(language),
+            104.0,
+            30.0,
+        );
+        let x = (panel.left() + 44.0 + galley.size().x + 4.0).min(if language == Language::Ja {
+            panel.right() - 118.0
+        } else {
+            panel.right() - width - 14.0
+        });
         if pill(
             ui,
-            Rect::from_min_size(pos2(x, y), vec2(104.0, 30.0)),
+            Rect::from_min_size(pos2(x, y), vec2(width, 30.0)),
             common::open_steps(language),
             true,
             false,
@@ -116,8 +127,10 @@ fn notices(ui: &mut egui::Ui, language: Language, panel: Rect, rows: usize, valu
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn button(
     ui: &mut egui::Ui,
+    language: Language,
     row: Rect,
     right: f32,
     width: f32,
@@ -125,6 +138,12 @@ fn button(
     enabled: bool,
     filled: bool,
 ) -> bool {
+    // These four 112-point controls share the fixed SteamVR driver column.
+    let width = if width == 112.0 {
+        width
+    } else {
+        super::super::button_width(language, ui.painter(), text, width, 34.0)
+    };
     pill(
         ui,
         Rect::from_min_size(
@@ -134,6 +153,35 @@ fn button(
         text,
         enabled,
         filled,
+    )
+}
+
+fn update_buttons(
+    ui: &mut egui::Ui,
+    language: Language,
+    header: Rect,
+    right: f32,
+    update: &str,
+    download: &str,
+) -> (bool, bool) {
+    let update_width = super::super::button_width(language, ui.painter(), update, 132.0, 34.0);
+    let second_right = if language == Language::Ja {
+        right - 140.0
+    } else {
+        right - update_width - 8.0
+    };
+    (
+        button(ui, language, header, right, 132.0, update, true, true),
+        button(
+            ui,
+            language,
+            header,
+            second_right,
+            200.0,
+            download,
+            true,
+            false,
+        ),
     )
 }
 
@@ -316,6 +364,7 @@ pub(super) fn steamvr(
         driver_status(ui, first_row, settings::driver_registered(language));
         if button(
             ui,
+            language,
             first_row,
             right,
             112.0,
@@ -329,6 +378,7 @@ pub(super) fn steamvr(
         driver_status(ui, first_row, settings::driver_not_registered(language));
         if button(
             ui,
+            language,
             first_row,
             right,
             112.0,
@@ -358,6 +408,7 @@ pub(super) fn steamvr(
                 driver_status(ui, second_row, settings::hub_driver_enabled(language));
                 if button(
                     ui,
+                    language,
                     second_row,
                     right,
                     112.0,
@@ -372,6 +423,7 @@ pub(super) fn steamvr(
                 driver_status(ui, second_row, settings::hub_driver_disabled(language));
                 if button(
                     ui,
+                    language,
                     second_row,
                     right,
                     112.0,
@@ -402,6 +454,7 @@ pub(super) fn report(
     name(ui, first_row, settings::report_file(language));
     if button(
         ui,
+        language,
         first_row,
         first.right() - 16.0,
         60.0,
@@ -421,6 +474,7 @@ pub(super) fn report(
     name(ui, second_row, settings::send_report(language));
     if button(
         ui,
+        language,
         second_row,
         second.right() - 16.0,
         120.0,
@@ -474,30 +528,23 @@ fn newer(ui: &mut egui::Ui, language: Language, state: &ReleaseState) -> Option<
     match state.install_phase {
         InstallPhase::Idle => {
             if state.can_offer_install() {
-                if button(
+                let (update, download) = update_buttons(
                     ui,
+                    language,
                     header,
                     right,
-                    132.0,
                     settings::update_and_restart(language),
-                    true,
-                    true,
-                ) {
+                    settings::open_download_page(language),
+                );
+                if update {
                     result = Some(Action::Update);
                 }
-                if button(
-                    ui,
-                    header,
-                    right - 140.0,
-                    200.0,
-                    settings::open_download_page(language),
-                    true,
-                    false,
-                ) {
+                if download {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&latest.page_url));
                 }
             } else if button(
                 ui,
+                language,
                 header,
                 right,
                 200.0,
@@ -509,10 +556,31 @@ fn newer(ui: &mut egui::Ui, language: Language, state: &ReleaseState) -> Option<
             }
         }
         InstallPhase::Downloading { read, total } => {
-            if button(ui, header, right, 76.0, common::stop(language), true, false) {
+            if button(
+                ui,
+                language,
+                header,
+                right,
+                76.0,
+                common::stop(language),
+                true,
+                false,
+            ) {
                 result = Some(Action::CancelUpdate);
             }
-            let count_right = right - 88.0;
+            let count_right = if language == Language::Ja {
+                right - 88.0
+            } else {
+                right
+                    - super::super::button_width(
+                        language,
+                        ui.painter(),
+                        common::stop(language),
+                        76.0,
+                        34.0,
+                    )
+                    - 12.0
+            };
             value(
                 ui,
                 header,
@@ -537,18 +605,55 @@ fn newer(ui: &mut egui::Ui, language: Language, state: &ReleaseState) -> Option<
             );
         }
         InstallPhase::Preparing => {
-            if button(ui, header, right, 76.0, common::stop(language), true, false) {
+            if button(
+                ui,
+                language,
+                header,
+                right,
+                76.0,
+                common::stop(language),
+                true,
+                false,
+            ) {
                 result = Some(Action::CancelUpdate);
             }
+            let value_right = if language == Language::Ja {
+                right - 88.0
+            } else {
+                right
+                    - super::super::button_width(
+                        language,
+                        ui.painter(),
+                        common::stop(language),
+                        76.0,
+                        34.0,
+                    )
+                    - 12.0
+            };
             value(
                 ui,
                 header,
-                right - 88.0,
+                value_right,
                 settings::preparing_update(language),
             );
+            let progress_center = if language == Language::Ja {
+                right - 270.0
+            } else {
+                value_right
+                    - ui.painter()
+                        .layout_no_wrap(
+                            settings::preparing_update(language).to_owned(),
+                            font(14.0, false),
+                            INK_2,
+                        )
+                        .size()
+                        .x
+                    - 12.0
+                    - 80.0
+            };
             progress(
                 ui,
-                Rect::from_center_size(pos2(right - 270.0, header.center().y), vec2(160.0, 6.0)),
+                Rect::from_center_size(pos2(progress_center, header.center().y), vec2(160.0, 6.0)),
                 1.0,
             );
         }
@@ -647,10 +752,34 @@ pub(super) fn version(
         let text = ui
             .painter()
             .layout_no_wrap(waiting.to_owned(), font(14.0, false), INK_2);
-        let x = beta_panel.left() + 44.0 + text.size().x + 4.0;
+        let old_x = beta_panel.left() + 44.0 + text.size().x + 4.0;
+        let link_width = super::super::button_width(
+            language,
+            ui.painter(),
+            settings::open_stable_page(language),
+            160.0,
+            30.0,
+        );
+        let x = if language == Language::Ja {
+            old_x
+        } else {
+            old_x.min(beta_panel.right() - link_width - 16.0)
+        };
         if pill(
             ui,
-            Rect::from_min_size(pos2(x, feedback_y - 5.0), vec2(160.0, 30.0)),
+            Rect::from_min_size(
+                pos2(x, feedback_y - 5.0),
+                vec2(
+                    super::super::button_width(
+                        language,
+                        ui.painter(),
+                        settings::open_stable_page(language),
+                        160.0,
+                        30.0,
+                    ),
+                    30.0,
+                ),
+            ),
             settings::open_stable_page(language),
             true,
             false,
@@ -685,6 +814,7 @@ pub(super) fn version(
     name(ui, help, settings::help(language));
     if button(
         ui,
+        language,
         help,
         links.right() - 16.0,
         120.0,
@@ -701,6 +831,7 @@ pub(super) fn version(
     name(ui, license, settings::licenses(language));
     if button(
         ui,
+        language,
         license,
         links.right() - 16.0,
         132.0,
@@ -1380,5 +1511,76 @@ mod beta_tests {
             openut::text::main_window::new_version(JA),
             "新しいバージョンがあります"
         );
+    }
+}
+
+#[cfg(test)]
+mod lg5_adjacent_tests {
+    use super::*;
+    #[test]
+    fn lg5_actual_long_update_buttons_keep_the_gap_and_the_right_edge() {
+        let update = "A much longer update and restart button";
+        let download = "A much longer download page button";
+        for language in [
+            Language::Ja,
+            Language::En,
+            Language::Ko,
+            Language::ZhHans,
+            Language::ZhHant,
+        ] {
+            let context = egui::Context::default();
+            context.set_fonts(
+                crate::ui::desktop::fonts::load_for(Language::Ja)
+                    .expect("Windows Japanese UI fonts"),
+            );
+            context.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    update_buttons(
+                        ui,
+                        language,
+                        Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(960.0, 52.0)),
+                        964.0,
+                        update,
+                        download,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            let buttons: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(shape) if shape.rect.height() == 34.0 => Some(shape.rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(buttons.len(), 2);
+            assert_eq!(buttons[0].right(), 964.0);
+            assert!((buttons[0].left() - buttons[1].right() - 8.0).abs() < 0.001);
+            if language == Language::Ja {
+                assert_eq!(buttons[0].width(), 132.0);
+                assert_eq!(buttons[1].width(), 200.0);
+            } else {
+                for (index, text) in [update, download].into_iter().enumerate() {
+                    let label = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Text(shape) if shape.galley.text() == text => Some(shape),
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert!(
+                        buttons[index]
+                            .contains_rect(Rect::from_min_size(label.pos, label.galley.size()))
+                    );
+                }
+            }
+        }
     }
 }
