@@ -379,25 +379,28 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
         let face_colors = |stroke_width, draw: &dyn Fn(&Painter)| {
             let ctx = egui::Context::default();
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(rect),
                     ..Default::default()
                 },
                 |ui| draw(ui.painter()),
-            )
-            .shapes
-            .into_iter()
-            .filter_map(|item| match item.shape {
-                Shape::Path(path)
-                    if path.points.len() == 4
-                        && path.stroke == egui::epaint::PathStroke::new(stroke_width, PANEL) =>
-                {
-                    Some(path.fill)
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|item| match item.shape {
+                    Shape::Path(path)
+                        if path.points.len() == 4
+                            && path.stroke
+                                == egui::epaint::PathStroke::new(stroke_width, PANEL) =>
+                    {
+                        Some(path.fill)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
         };
         for turn in [None, Some(TurnDirection::Right), Some(TurnDirection::Left)] {
             view.turn = turn;
