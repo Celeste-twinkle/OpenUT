@@ -156,7 +156,7 @@ impl Art {
             }
             Picture::Result => {
                 if let Some(result) = &setup.result {
-                    room::result(language, &painter, rect, result);
+                    room::result(language, &painter, rect, result, setup.turn);
                 } else {
                     room::refining(&painter, rect, setup);
                 }

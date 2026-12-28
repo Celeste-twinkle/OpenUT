@@ -1,7 +1,7 @@
 //! The four walls of the room, each split into a low and a high area.
 
 use eframe::egui::{Align2, FontId, StrokeKind};
-use openut_runtime::setup::scan::AreaQuality;
+use openut_runtime::setup::scan::{AreaQuality, TurnDirection};
 use openut_runtime::setup::{AreaOutcome, SetupResult};
 
 use super::*;
@@ -60,7 +60,7 @@ pub(super) fn progress(
     let cells = progress_cells(view, highlight);
     let size = fit(rect.width(), rect.height());
     let origin = pos2(rect.left(), rect.bottom() - size.y);
-    draw_box(painter, origin, size.x, &cells, false, blink);
+    draw_box(painter, origin, size.x, cells, view.turn, false, blink);
 }
 
 pub(super) fn refining(painter: &Painter, rect: Rect, view: &SetupView) {
@@ -69,13 +69,14 @@ pub(super) fn refining(painter: &Painter, rect: Rect, view: &SetupView) {
         painter,
         rect.center() - size / 2.0,
         size.x,
-        &progress_cells(
+        progress_cells(
             view,
             Room {
                 current: None,
                 next: None,
             },
         ),
+        view.turn,
         true,
         1.0,
     );
@@ -86,7 +87,13 @@ fn fit(width: f32, height: f32) -> Vec2 {
     vec2(height * ROOM_ASPECT, height)
 }
 
-pub(super) fn result(language: Language, painter: &Painter, rect: Rect, data: &SetupResult) {
+pub(super) fn result(
+    language: Language,
+    painter: &Painter,
+    rect: Rect,
+    data: &SetupResult,
+    turn: Option<TurnDirection>,
+) {
     let summary = text::setup::scan_summary(
         language,
         super::super::model::quality_label(language, data.overall),
@@ -122,7 +129,8 @@ pub(super) fn result(language: Language, painter: &Painter, rect: Rect, data: &S
         painter,
         rect.center() - size / 2.0,
         size.x,
-        &cells,
+        cells,
+        turn,
         true,
         1.0,
     );
@@ -175,9 +183,22 @@ fn grade_mark(painter: &Painter, center: Pos2, size: f32, grade: AreaQuality) {
     mark(painter, center, size, kind, color, FAULT);
 }
 
-fn draw_box(painter: &Painter, origin: Pos2, width: f32, cells: &[Cell; 8], big: bool, blink: f32) {
+fn draw_box(
+    painter: &Painter,
+    origin: Pos2,
+    width: f32,
+    mut cells: [Cell; 8],
+    turn: Option<TurnDirection>,
+    big: bool,
+    blink: f32,
+) {
     if width <= 0.0 {
         return;
+    }
+    // The computer and opposite walls stay fixed; left and right exchange the side walls.
+    if turn == Some(TurnDirection::Left) {
+        cells.swap(1, 3);
+        cells.swap(5, 7);
     }
     let canvas = Canvas {
         painter,
@@ -191,7 +212,7 @@ fn draw_box(painter: &Painter, origin: Pos2, width: f32, cells: &[Cell; 8], big:
         Stroke::new(1.5, LINE),
     ));
     for wall in 0..2 {
-        draw_wall(&canvas, wall, cells, big, blink);
+        draw_wall(&canvas, wall, &cells, big, blink);
     }
     let computer_scale = canvas.scale * if big { 2.1 } else { 2.3 };
     let computer = canvas.point(128.0, 163.5) - vec2(12.0, 19.0) * computer_scale;
@@ -214,7 +235,7 @@ fn draw_box(painter: &Painter, origin: Pos2, width: f32, cells: &[Cell; 8], big:
     );
     painter.circle_filled(head + vec2(0.0, 0.1 * height), 0.13 * height, INK_2);
     for wall in 2..4 {
-        draw_wall(&canvas, wall, cells, big, blink);
+        draw_wall(&canvas, wall, &cells, big, blink);
     }
 }
 
@@ -297,7 +318,7 @@ pub(super) fn computer_icon(painter: &Painter, origin: Pos2, scale: f32) {
 
 #[cfg(test)]
 mod tests {
-    use openut_runtime::setup::{Setup, SetupConfig};
+    use openut_runtime::setup::{MapQuality, Setup, SetupConfig};
 
     use super::*;
 
@@ -326,5 +347,127 @@ mod tests {
                 Cell::Todo,
             ]
         );
+    }
+
+    #[test]
+    fn scan_refining_and_result_keep_each_area_on_the_same_wall() {
+        let mut view = Setup::new(SetupConfig::default()).view();
+        view.areas = [
+            AreaOutcome::Done,
+            AreaOutcome::TimedOut,
+            AreaOutcome::TimedOut,
+            AreaOutcome::Done,
+            AreaOutcome::TimedOut,
+            AreaOutcome::Done,
+            AreaOutcome::Done,
+            AreaOutcome::TimedOut,
+        ];
+        let data = SetupResult {
+            areas: [
+                AreaQuality::Good,
+                AreaQuality::Poor,
+                AreaQuality::Unknown,
+                AreaQuality::Fair,
+                AreaQuality::Fair,
+                AreaQuality::Good,
+                AreaQuality::Poor,
+                AreaQuality::Unknown,
+            ],
+            overall: AreaQuality::Fair,
+            map_quality: MapQuality::Pass,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+        let face_colors = |stroke_width, draw: &dyn Fn(&Painter)| {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(rect),
+                    ..Default::default()
+                },
+                |ui| draw(ui.painter()),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|item| match item.shape {
+                    Shape::Path(path)
+                        if path.points.len() == 4
+                            && path.stroke
+                                == egui::epaint::PathStroke::new(stroke_width, PANEL) =>
+                    {
+                        Some(path.fill)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for turn in [None, Some(TurnDirection::Right), Some(TurnDirection::Left)] {
+            view.turn = turn;
+            // Each wall has its bottom face followed by its top face.
+            let (done, graded) = if turn == Some(TurnDirection::Left) {
+                (
+                    [
+                        DONE_FILL,
+                        TIMEOUT_FILL,
+                        DONE_FILL,
+                        TIMEOUT_FILL,
+                        TIMEOUT_FILL,
+                        DONE_FILL,
+                        TIMEOUT_FILL,
+                        DONE_FILL,
+                    ],
+                    [OK_IN, FAIR_IN, FAIR_IN, PANEL_2, PANEL_2, FAULT, FAULT, OK],
+                )
+            } else {
+                (
+                    [
+                        DONE_FILL,
+                        TIMEOUT_FILL,
+                        TIMEOUT_FILL,
+                        DONE_FILL,
+                        TIMEOUT_FILL,
+                        DONE_FILL,
+                        DONE_FILL,
+                        TIMEOUT_FILL,
+                    ],
+                    [
+                        OK_IN, FAIR_IN, FAULT_IN, OK_IN, PANEL_2, FAULT, FAIR, PANEL_2,
+                    ],
+                )
+            };
+            assert_eq!(
+                face_colors(2.0, &|painter| {
+                    progress(
+                        painter,
+                        rect,
+                        Room {
+                            current: None,
+                            next: None,
+                        },
+                        &view,
+                        1.0,
+                    );
+                }),
+                done,
+                "scan, {turn:?}"
+            );
+            assert_eq!(
+                face_colors(2.5, &|painter| refining(painter, rect, &view)),
+                done,
+                "refining, {turn:?}"
+            );
+            assert_eq!(
+                face_colors(2.5, &|painter| result(
+                    Language::Ja,
+                    painter,
+                    rect,
+                    &data,
+                    turn
+                )),
+                graded,
+                "result, {turn:?}"
+            );
+        }
     }
 }

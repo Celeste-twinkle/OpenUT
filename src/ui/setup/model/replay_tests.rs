@@ -8,11 +8,13 @@ use openut_core::event::PoseStatus;
 use openut_dongle::decode::DongleEvent;
 use openut_dongle::record::TrackerLabel;
 use openut_dongle::replay::Replay;
+use openut_runtime::setup::scan::ScanSettings;
 use openut_runtime::setup::{
-    Setup, SetupConfig, SetupConnection, SetupGate, SetupInput, SetupOutput,
+    AreaOutcome, MapQuality, MapReport, Setup, SetupConfig, SetupConnection, SetupGate, SetupInput,
+    SetupOutput,
 };
 use openut_runtime::{ConnId, SendOutcome, Slot, Target};
-use openut_space::Quat;
+use openut_space::{Quat, SignedAxis};
 
 use super::*;
 
@@ -176,4 +178,143 @@ fn recorded_host_loss_replaces_the_hint_and_ends_with_the_adopted_failure_copy()
         break;
     }
     assert_eq!(stopped, Some(228_594));
+}
+
+#[test]
+fn following_the_screen_after_choosing_a_turn_scans_all_eight_areas() {
+    let host = SetupConnection {
+        target: Target {
+            slot: Slot::new(0).unwrap(),
+            label: TrackerLabel('A'),
+        },
+        conn: ConnId(1),
+    };
+    let config = SetupConfig {
+        settle_ms: 2,
+        scan: ScanSettings {
+            camera_axis: SignedAxis::PosZ,
+            ..ScanSettings::default()
+        }
+        .try_into()
+        .unwrap(),
+        ..SetupConfig::default()
+    };
+    for turn in [TurnDirection::Left, TurnDirection::Right] {
+        let mut setup = Setup::new(config);
+        let pose = |left: f64, up: f64| {
+            let (sin, cos) = (-up.to_radians() * 0.5).sin_cos();
+            SetupInput::Pose {
+                connection: host,
+                status: PoseStatus::Ok,
+                orientation: Some(Quat::yaw(left.to_radians()) * Quat::new(cos, sin, 0., 0.)),
+            }
+        };
+        for (at, input) in [
+            (
+                0,
+                SetupInput::Gate(SetupGate {
+                    feature_enabled: true,
+                    dongle_present: true,
+                    hub_running: false,
+                }),
+            ),
+            (1, SetupInput::Connected(host)),
+            (2, pose(0., 0.)),
+            (3, SetupInput::Start),
+            (4, SetupInput::Button(host)),
+            (
+                5,
+                SetupInput::Map {
+                    connection: host,
+                    report: MapReport::Status(2),
+                },
+            ),
+            (6, pose(0., 0.)),
+            (8, SetupInput::Tick),
+            (10_000, pose(0., 0.)),
+            (10_000, SetupInput::Button(host)),
+            (10_001, pose(0., 0.)),
+            (14_000, pose(0., 0.)),
+        ] {
+            feed(&mut setup, at, input);
+        }
+
+        let mut at = 14_000;
+        let mut point = |setup: &mut Setup, delay, left, up| {
+            at += delay;
+            feed(setup, at, pose(left, up));
+        };
+        let mut heading = 0.0;
+        for area in 0..8 {
+            let view = setup.view();
+            assert_eq!(view.area.unwrap().index, area);
+            assert!(!view.area_done);
+            assert_eq!(view.turn, (area != 0).then_some(turn));
+            let shown = present(Language::Ja, &view, None).unwrap();
+            assert_eq!(shown.picture, Picture::Scan(ScanCue::Swing));
+            assert_eq!(shown.room.unwrap().current, Some(area));
+
+            for _ in 0..2 {
+                for (left, up) in [(0., 90.), (0., -90.), (90., 0.), (-90., 0.)] {
+                    point(&mut setup, 2_000, heading, 0.);
+                    point(&mut setup, 2_000, heading + left, up);
+                    point(&mut setup, 200, heading + left, up);
+                }
+            }
+            let view = setup.view();
+            assert_eq!(view.areas[usize::from(area)], AreaOutcome::Done);
+            assert_eq!(view.marks, [2; 4]);
+            assert!(view.area_done);
+            let shown = present(Language::Ja, &view, None).unwrap();
+            if area == 7 {
+                assert_eq!(view.stage, Stage::Refining);
+                assert_eq!(shown.picture, Picture::Room);
+                break;
+            }
+            if area == 3 {
+                assert_eq!(view.stage, Stage::HighIntro);
+                assert_eq!(shown.picture, Picture::Raise);
+                heading = 0.;
+                point(&mut setup, 2_900, heading, 0.);
+                point(&mut setup, 2_000, heading, 0.);
+                continue;
+            }
+            let (cue, text) = if area != 0 && turn == TurnDirection::Left {
+                (ScanCue::TurnLeft, "左へ|90度|向きを|変えてください")
+            } else {
+                (ScanCue::TurnRight, "右へ|90度|向きを|変えてください")
+            };
+            assert_eq!(shown.heading, text);
+            assert_eq!(shown.picture, Picture::Scan(cue));
+            assert_eq!(shown.room.unwrap().next, Some(area + 1));
+
+            // The first turn is the user's choice; thereafter follow the arrow.
+            heading += match (area == 0, turn, shown.picture) {
+                (true, TurnDirection::Left, _) | (_, _, Picture::Scan(ScanCue::TurnLeft)) => 90.,
+                (_, _, Picture::Scan(ScanCue::TurnRight)) => -90.,
+                _ => panic!("missing turn arrow before area {}", area + 1),
+            };
+            point(&mut setup, 2_900, heading, 0.);
+            point(&mut setup, 1_500, heading, 0.);
+        }
+        assert_eq!(setup.view().areas, [AreaOutcome::Done; 8]);
+        assert_eq!(setup.view().turn, Some(turn));
+        feed(
+            &mut setup,
+            at + 1,
+            SetupInput::MapQuality {
+                connection: host,
+                values: [90; 8],
+            },
+        );
+        feed(&mut setup, at + config.refine_wait_ms, SetupInput::Tick);
+        let view = setup.view();
+        assert_eq!(view.stage, Stage::Result);
+        assert_eq!(view.result.unwrap().map_quality, MapQuality::Pass);
+        assert_eq!(view.turn, Some(turn));
+        assert_eq!(
+            present(Language::Ja, &view, None).unwrap().picture,
+            Picture::Result
+        );
+    }
 }

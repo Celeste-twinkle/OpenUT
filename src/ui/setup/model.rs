@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use openut::language::Language;
 use openut::text;
-use openut_runtime::setup::scan::{Aim, AreaQuality};
+use openut_runtime::setup::scan::{Aim, AreaQuality, TurnDirection};
 use openut_runtime::setup::{Failure, Saving, SetupHint, SetupView, Stage, StartSent};
 use openut_space::Quat;
 
@@ -67,6 +67,7 @@ pub(in crate::ui) enum Picture {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::ui) enum ScanCue {
     Swing,
+    TurnLeft,
     TurnRight,
     AreaFinished,
 }
@@ -321,6 +322,9 @@ fn scan(language: Language, view: &SetupView) -> Screen {
     let done = view.area_done && !view.next_area_started;
     let next = area.filter(|area| area % 4 != 3).map(|area| area + 1);
     let (cue, heading) = match (done, next.is_some()) {
+        (true, true) if view.turn == Some(TurnDirection::Left) => {
+            (ScanCue::TurnLeft, text::setup::turn_left(language))
+        }
         (true, true) => (ScanCue::TurnRight, text::setup::turn_right(language)),
         (true, false) => (ScanCue::AreaFinished, text::setup::scan_finished(language)),
         (false, _) => (ScanCue::Swing, text::setup::swing_tracker(language)),
