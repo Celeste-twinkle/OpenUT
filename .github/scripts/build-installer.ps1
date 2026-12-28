@@ -189,19 +189,48 @@ function Invoke-SmokeUninstall([string]$Folder, [string]$Shortcut, [string]$Log)
     } finally { $process.Dispose() }
 }
 
+function Get-SmokeInitialLanguage([string]$ScriptText) {
+    $inLanguages = $false
+    foreach ($line in ($ScriptText -split '\r?\n')) {
+        if ($line -match '^\s*\[([^\]]+)\]\s*(?:;.*)?$') {
+            $inLanguages = $Matches[1] -ieq 'Languages'
+        } elseif ($inLanguages -and $line -match '^\s*Name\s*:\s*"english"\s*;') {
+            return 'english'
+        }
+    }
+    return 'japanese'
+}
+
+function Assert-SmokeLanguage([string]$Log, [string]$Expected) {
+    $matchesInLog = @([regex]::Matches([IO.File]::ReadAllText($Log),
+        '(?m)^[^\r\n]*?OpenUT active language: ([a-z]+)[ \t]*\r?$'))
+    if ($matchesInLog.Count -ne 1 -or $matchesInLog[0].Groups[1].Value -cne $Expected) {
+        throw "Expected active language '$Expected' exactly once in the installer smoke log: $Log"
+    }
+}
+
 function Invoke-SmokeCase {
-    param($Setup, $Folder, $Shortcut, $ExpectedVersion, $Version, $Scratch, $Name, [bool]$Override)
+    param($Setup, $Folder, $Shortcut, $ExpectedVersion, $Version, $Scratch, $Name, [bool]$Override,
+        [string]$InitialLanguage)
     Assert-CleanInstall (Get-InstallState $Folder $Shortcut)
-    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=$Scratch\$Name-install.log")
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-')
     if ($Override) { $arguments += "/DIR=$Folder" }
+    $installLog = Join-Path $Scratch "$Name-first-install.log"
+    $updateLog = Join-Path $Scratch "$Name-install.log"
+    $uninstallLog = Join-Path $Scratch "$Name-uninstall.log"
+    $initialArgs = $arguments + "/LOG=$installLog"
+    # With only Japanese released, exercise the installer's default selection.
+    if ($InitialLanguage -ceq 'english') { $initialArgs += '/LANG=english' }
     $complete = $false
     try {
-        Invoke-Native $Setup $arguments
+        Invoke-Native $Setup $initialArgs
         Assert-Installed $Folder $Shortcut $ExpectedVersion $Version
-        Copy-Item -LiteralPath "$Scratch\$Name-install.log" -Destination "$Scratch\$Name-first-install.log"
-        Invoke-Native $Setup $arguments
+        Assert-SmokeLanguage $installLog $InitialLanguage
+        Invoke-Native $Setup ($arguments + @('/LANG=japanese', "/LOG=$updateLog"))
         Assert-Installed $Folder $Shortcut $ExpectedVersion $Version
-        Invoke-SmokeUninstall $Folder $Shortcut "$Scratch\$Name-uninstall.log"
+        Assert-SmokeLanguage $updateLog 'japanese'
+        Invoke-SmokeUninstall $Folder $Shortcut $uninstallLog
+        Assert-SmokeLanguage $uninstallLog 'japanese'
         $complete = $true
         Write-Host "Installer smoke passed ($Name): $Folder"
     } finally {
@@ -249,15 +278,17 @@ function Invoke-InstallerBuild {
     $scratch = Join-Path $env:RUNNER_TEMP ("openut-inno-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $scratch | Out-Null
     $iscc = Install-InnoCompiler $scratch
+    $installerScript = Join-Path $PSScriptRoot '..\..\installer\openut.iss'
     $compilerArguments = @("/DAppVersion=$Version", "/DVersionInfoVersion=$VersionInfoVersion", "/DSourceDir=$SourceDir",
-        "/DOutputDir=$OutputDir", "/DOutputBaseName=$OutputBaseName", (Join-Path $PSScriptRoot '..\..\installer\openut.iss'))
+        "/DOutputDir=$OutputDir", "/DOutputBaseName=$OutputBaseName", $installerScript)
     & $iscc @compilerArguments
     if ($LASTEXITCODE -ne 0) { throw "Inno compilation failed: exit $LASTEXITCODE." }
     $setup = Join-Path $OutputDir "$OutputBaseName.exe"
     if (!(Test-Path -LiteralPath $setup)) { throw 'Expected installer output is missing.' }
-    Invoke-SmokeCase $setup $defaultFolder $shortcut $expected $Version $scratch 'default' $false
+    $initialLanguage = Get-SmokeInitialLanguage ([IO.File]::ReadAllText($installerScript))
+    Invoke-SmokeCase $setup $defaultFolder $shortcut $expected $Version $scratch 'default' $false $initialLanguage
     $overrideFolder = Join-Path $scratch 'install path with spaces\OpenUT'
-    Invoke-SmokeCase $setup $overrideFolder $shortcut $expected $Version $scratch 'dir-override' $true
+    Invoke-SmokeCase $setup $overrideFolder $shortcut $expected $Version $scratch 'dir-override' $true $initialLanguage
     Write-Host "Installer and smoke logs: $scratch"
 }
 

@@ -16,6 +16,10 @@ fn original(arguments: &[&str]) -> Launch {
 }
 
 fn plan(arguments: &[&str]) -> UpdateLaunch {
+    plan_in_language(arguments, Language::Ja)
+}
+
+fn plan_in_language(arguments: &[&str], language: Language) -> UpdateLaunch {
     UpdateLaunch::new(
         &original(arguments),
         &std::env::temp_dir()
@@ -23,6 +27,7 @@ fn plan(arguments: &[&str]) -> UpdateLaunch {
             .join("OpenUT-0.2.0-windows-x64-setup.exe"),
         "0.1.0-beta.1",
         "0.2.0",
+        language,
     )
     .unwrap()
 }
@@ -54,6 +59,7 @@ fn installer_arguments_preserve_values_and_resolve_config_from_the_original_dire
     config.push(original(&arguments).directory().join(arguments[2]));
     assert_eq!(launch.arguments()[6], config);
     assert_eq!(launch.arguments()[7], "/OPENUTAUTOSTART=1");
+    assert_eq!(&launch.arguments()[8..], ["/LANG=japanese"]);
     assert!(!launch.arguments().iter().any(|value| value.to_string_lossy().contains("RECORD") || value == "/SUPPRESSMSGBOXES"));
     assert_ne!(launch.directory(), launch.original.directory());
     let absolute = std::env::temp_dir().join("synthetic-config.toml");
@@ -63,18 +69,44 @@ fn installer_arguments_preserve_values_and_resolve_config_from_the_original_dire
         vec!["--config".into(), absolute.clone().into_os_string()],
         original.directory().to_owned(),
     );
-    let launch = UpdateLaunch::new(&with_config, launch.executable(), "0.1.0", "0.2.0").unwrap();
+    let launch = UpdateLaunch::new(
+        &with_config,
+        launch.executable(),
+        "0.1.0",
+        "0.2.0",
+        Language::Ja,
+    )
+    .unwrap();
     let mut expected = OsString::from("/OPENUTCONFIG=");
     expected.push(&absolute);
     assert_eq!(launch.arguments()[6], expected);
-    assert!(UpdateLaunch::new(&original, Path::new("relative"), "0.1.0", "0.2.0").is_err());
-    assert!(UpdateLaunch::new(&original, launch.executable(), "bad version", "0.2.0").is_err());
+    assert!(
+        UpdateLaunch::new(
+            &original,
+            Path::new("relative"),
+            "0.1.0",
+            "0.2.0",
+            Language::Ja
+        )
+        .is_err()
+    );
+    assert!(
+        UpdateLaunch::new(
+            &original,
+            launch.executable(),
+            "bad version",
+            "0.2.0",
+            Language::Ja
+        )
+        .is_err()
+    );
     assert!(
         UpdateLaunch::new(
             &self::original(&["--config"]),
             launch.executable(),
             "0.1.0",
-            "0.2.0"
+            "0.2.0",
+            Language::Ja,
         )
         .is_err()
     );
@@ -88,9 +120,36 @@ fn installer_arguments_preserve_values_and_resolve_config_from_the_original_dire
                 &self::original(&arguments),
                 launch.executable(),
                 "0.1.0",
-                "0.2.0"
+                "0.2.0",
+                Language::Ja,
             )
             .is_err()
+        );
+    }
+}
+
+#[test]
+fn installer_gets_exactly_one_language_argument_from_the_current_display_language() {
+    let japanese = plan(&["--autostart"]);
+    let original = &japanese.arguments()[..japanese.arguments().len() - 1];
+    for (language, expected) in [
+        (Language::Ja, "/LANG=japanese"),
+        (Language::En, "/LANG=english"),
+        (Language::ZhHans, "/LANG=chinesesimplified"),
+        (Language::ZhHant, "/LANG=chinesetraditional"),
+        (Language::Ko, "/LANG=korean"),
+    ] {
+        let launch = plan_in_language(&["--autostart"], language);
+        let command = launch.command();
+        let passed: Vec<_> = command.get_args().collect();
+        assert_eq!(passed[..original.len()], *original);
+        assert_eq!(passed[original.len()..], [expected]);
+        assert_eq!(
+            passed
+                .iter()
+                .filter(|arg| arg.to_str().is_some_and(|arg| arg.starts_with("/LANG=")))
+                .count(),
+            1
         );
     }
 }
@@ -187,7 +246,16 @@ fn startup_consumes_one_marker_and_preserves_only_the_restartable_flags() {
                 .iter()
                 .any(|argument| argument == "--updated-from")
         );
-        assert!(UpdateLaunch::new(&launch, plan(&[]).executable(), "0.1.0", "0.2.0").is_ok());
+        assert!(
+            UpdateLaunch::new(
+                &launch,
+                plan(&[]).executable(),
+                "0.1.0",
+                "0.2.0",
+                Language::Ja
+            )
+            .is_ok()
+        );
     }
     for value in ["", "not a version", "v0.1.0", "0.1.0\n"] {
         let parsed = parse_startup(vec![
@@ -222,6 +290,7 @@ fn drive_relative_config_is_not_forwarded_as_an_absolute_installer_value() {
             installer.executable(),
             "0.1.0",
             "0.2.0",
+            Language::Ja,
         );
         if let Ok(launch) = launch {
             let value = launch
@@ -263,7 +332,14 @@ fn installer_arguments_round_trip_through_inno() {
         ],
         previous_directory,
     );
-    let launch = UpdateLaunch::new(&original, &installer, "0.1.0-beta.1", "0.1.0-beta.2").unwrap();
+    let launch = UpdateLaunch::new(
+        &original,
+        &installer,
+        "0.1.0-beta.1",
+        "0.1.0-beta.2",
+        Language::Ja,
+    )
+    .unwrap();
     assert!(
         launch.directory().to_str().unwrap().contains(' '),
         "the actual log path must contain spaces"
@@ -296,6 +372,7 @@ fn installer_arguments_round_trip_through_inno() {
         .map(|value| value.to_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(capture["arguments"], serde_json::json!(expected));
+    assert_eq!(capture["active_language"], "japanese");
     assert_eq!(capture["options"]["config"], config.to_str().unwrap());
     assert_eq!(
         capture["options"]["log"],
@@ -436,8 +513,13 @@ fn an_invalid_installer_plan_closes_then_uses_the_same_current_version_fallback(
     for restarted in [false, true] {
         let events = Rc::new(RefCell::new(Vec::new()));
         let original = original(&[]);
-        let invalid =
-            UpdateLaunch::new(&original, Path::new("relative-setup.exe"), "0.1.0", "0.2.0");
+        let invalid = UpdateLaunch::new(
+            &original,
+            Path::new("relative-setup.exe"),
+            "0.1.0",
+            "0.2.0",
+            Language::Ja,
+        );
         assert!(invalid.is_err());
         let mut host = host(&events, false);
         let result = close_and_launch_planned_with(

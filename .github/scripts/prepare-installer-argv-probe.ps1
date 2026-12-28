@@ -17,8 +17,13 @@ SetupArchitecture=x64
 CreateAppDir=no
 Uninstallable=no
 PrivilegesRequired=lowest
+ShowLanguageDialog=no
+LanguageDetectionMethod=none
 OutputDir=$Output
 OutputBaseFilename=OpenUT-0.1.0-beta.2-windows-x64-setup
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 [Code]
 $($functions -join "`n`n")
 function JsonString(const Value: String): String;
@@ -51,6 +56,7 @@ begin
     Text := Text + JsonString(ParamStr(I));
   end;
   Text := Text + '],"updated_arguments":' + JsonString(UpdatedArguments(''));
+  Text := Text + ',"active_language":' + JsonString(ActiveLanguage);
   ReadOption('OPENUTCONFIG', Value);
   Text := Text + ',"options":{"config":' + JsonString(Value);
   ReadOption('LOG', Value);

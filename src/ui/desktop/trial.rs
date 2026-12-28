@@ -184,7 +184,14 @@ fn finish_update(
             return Err(Failure::spawn(&error));
         }
     };
-    let launch = UpdateLaunch::new(&original, &ready.installer, openut::VERSION, &ready.version);
+    let language = openut::language::current();
+    let launch = UpdateLaunch::new(
+        &original,
+        &ready.installer,
+        openut::VERSION,
+        &ready.version,
+        language,
+    );
     update::close_and_launch(
         &original,
         launch,
@@ -208,7 +215,7 @@ fn finish_update(
                     openut::run::restart_notice(&handoff.finish());
                 }
                 openut::run::restart_notice(&update::start_failure_message(Language::Ja, failure));
-                let message = update::start_failure_message(openut::language::current(), failure);
+                let message = update::start_failure_message(language, failure);
                 rfd::MessageDialog::new()
                     .set_title("OpenUT")
                     .set_level(rfd::MessageLevel::Error)

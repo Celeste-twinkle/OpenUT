@@ -30,6 +30,8 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 DisableReadyPage=yes
 ShowLanguageDialog=no
+LanguageDetectionMethod=uilanguage
+UsePreviousLanguage=yes
 SetupArchitecture=x64
 CloseApplications=no
 SetupMutex=OpenUTSetup
@@ -40,10 +42,11 @@ SetupIconFile={#SourcePath}\..\docs\design\ui\icons\openut.ico
 WizardSmallImageFile={#SourcePath}\..\docs\design\ui\icons\setup-small-58.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-77.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-97.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-116.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-124.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-143.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-159.png
 
 [Languages]
+; Add only released languages. When English is released, list it first for fallback.
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Messages]
-SelectTasksLabel2=[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。
+japanese.SelectTasksLabel2=[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -72,15 +75,17 @@ Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchOpenU
 Filename: "{app}\OpenUT.exe"; Parameters: "{code:UpdatedArguments}"; WorkingDir: "{app}"; Flags: nowait; Check: HasUpdateMarker
 
 [CustomMessages]
-PrepareOpenUtRunning=OpenUT を終了してから、やり直してください。
-PrepareSteamVrRunning=SteamVR を終了してから、やり直してください。
-UninstallOpenUtRunning=OpenUT を終了してから、もう一度アンインストールしてください。
-UninstallSteamVrRunning=SteamVR を終了してから、もう一度アンインストールしてください。
-UninstallUnknown=OpenUT と SteamVR を終了してから、もう一度アンインストールしてください。くり返し出るときは、次のページを見てください。
-UnregisterFailed=SteamVR に残った OpenUT の登録を、次のページの手順で外してください。
-RestoreHubFailed=VIVE Hub の SteamVR ドライバーを、次のページの手順で有効に戻してください。
-CleanupUnknown=SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバーを、次のページの手順で確認してください。
-LaunchOpenUt=OpenUT を起動する
+japanese.PrepareOpenUtRunning=OpenUT を終了してから、やり直してください。
+japanese.PrepareSteamVrRunning=SteamVR を終了してから、やり直してください。
+japanese.UninstallOpenUtRunning=OpenUT を終了してから、もう一度アンインストールしてください。
+japanese.UninstallSteamVrRunning=SteamVR を終了してから、もう一度アンインストールしてください。
+japanese.UninstallUnknown=OpenUT と SteamVR を終了してから、もう一度アンインストールしてください。くり返し出るときは、次のページを見てください。
+japanese.UnregisterFailed=SteamVR に残った OpenUT の登録を、次のページの手順で外してください。
+japanese.RestoreHubFailed=VIVE Hub の SteamVR ドライバーを、次のページの手順で有効に戻してください。
+japanese.CleanupUnknown=SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバーを、次のページの手順で確認してください。
+japanese.LaunchOpenUt=OpenUT を起動する
+; The guide directory comes from languages.toml, separately from translated text.
+japanese.UpdateGuideDir=docs/guide
 
 [Code]
 var
@@ -193,6 +198,7 @@ var
   ExitCode: Integer;
   Launched: Boolean;
 begin
+  Log('OpenUT active language: ' + ActiveLanguage);
   Result := '';
   try
     ExtractTemporaryFile('openut-setup-check.exe');
@@ -212,6 +218,12 @@ begin
   end;
 end;
 
+function UpdateAndUninstallGuideUrl: String;
+begin
+  Result := 'https://github.com/Rytaryu/OpenUT/blob/v{#AppVersion}/' +
+    CustomMessage('UpdateGuideDir') + '/update-and-uninstall.md';
+end;
+
 function CleanupWarning: String;
 begin
   case CleanupResult of
@@ -225,7 +237,7 @@ begin
   end;
   if Result <> '' then
     Result := Result + #13#10#13#10 +
-      'https://github.com/Rytaryu/OpenUT/blob/v{#AppVersion}/docs/guide/update-and-uninstall.md';
+      UpdateAndUninstallGuideUrl;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -235,6 +247,7 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
+    Log('OpenUT active language: ' + ActiveLanguage);
     CleanupResult := ExecuteHidden(ExpandConstant('{app}\OpenUT.exe'),
       'installer uninstall', ExpandConstant('{app}'), Launched);
     { Keep Abort outside ExecuteHidden's exception handler: no files are removed. }
@@ -253,7 +266,7 @@ begin
       (CleanupResult <> 21) and (CleanupResult <> 22) then
     begin
       SuppressibleMsgBox(CustomMessage('UninstallUnknown') + #13#10#13#10 +
-        'https://github.com/Rytaryu/OpenUT/blob/v{#AppVersion}/docs/guide/update-and-uninstall.md',
+        UpdateAndUninstallGuideUrl,
         mbError, MB_OK, IDOK);
       Abort;
     end;
