@@ -81,7 +81,12 @@ impl Audio {
         self.cues.emit(at_ms, before, after, |cue| {
             let _ = self.sender.try_send(SetupAudioCue::Effect(cue));
         });
-        if before.stage != Stage::Identify && after.stage == Stage::Identify {
+        // A failed attempt can keep the Identify stage until a fresh start.
+        if after.stage == Stage::Identify
+            && after.failure.is_none()
+            && !after.cancelled
+            && (before.stage != Stage::Identify || before.failure.is_some() || before.cancelled)
+        {
             self.control.0.closed.store(false, Ordering::Relaxed);
         }
         // A language enters the generated lookup only after all lines are ready.
@@ -122,8 +127,14 @@ impl Audio {
 mod tests {
     use super::*;
     use crate::run::setup_cue::SetupCue;
+    use openut_core::event::PoseStatus;
+    use openut_dongle::record::TrackerLabel;
     use openut_runtime::setup::scan::ScanHeight;
-    use openut_runtime::setup::{Saving, Setup, SetupArea, SetupConfig};
+    use openut_runtime::setup::{
+        Failure, Saving, Setup, SetupArea, SetupConfig, SetupConnection, SetupGate, SetupInput,
+    };
+    use openut_runtime::{ConnId, Slot, Target};
+    use openut_space::Quat;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -236,5 +247,91 @@ mod tests {
         assert!(control.snapshot());
         audio.emit(2_002, saved, identify, lookup);
         assert!(matches!(rx.try_recv(), Ok(SetupAudioCue::Say { .. })));
+    }
+
+    #[test]
+    fn restarting_after_a_stop_during_tracker_selection_restores_voice() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let control = SetupVoiceControl::new(true);
+        let mut audio = Audio::new(tx, control.clone(), Arc::default());
+        let mut setup = Setup::new(SetupConfig::default());
+        let allowed = SetupGate {
+            feature_enabled: true,
+            dongle_present: true,
+            hub_running: false,
+        };
+        let connection = SetupConnection {
+            target: Target {
+                slot: Slot::new(0).unwrap(),
+                label: TrackerLabel('A'),
+            },
+            conn: ConnId(1),
+        };
+        setup.apply(0, SetupInput::Gate(allowed));
+        setup.apply(0, SetupInput::Connected(connection));
+        setup.apply(
+            0,
+            SetupInput::Pose {
+                connection,
+                status: PoseStatus::Ok,
+                orientation: Some(Quat::IDENTITY),
+            },
+        );
+        let lookup = |line| match line {
+            VoiceLine::Identify => Some(TEST_CLIP),
+            VoiceLine::Stopped => Some(VoiceClip {
+                wav: b"stopped",
+                ..TEST_CLIP
+            }),
+            _ => None,
+        };
+        let mut apply = |at_ms, input| {
+            let before = setup.view();
+            setup.apply(at_ms, input);
+            let after = setup.view();
+            audio.emit(at_ms, before, after, lookup);
+            after
+        };
+        let view = apply(1_000, SetupInput::Start);
+        assert_eq!((view.stage, view.failure), (Stage::Identify, None));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SetupAudioCue::Say { wav, .. }) if wav == TEST_CLIP.wav
+        ));
+
+        let blocked = SetupGate {
+            hub_running: true,
+            ..allowed
+        };
+        let view = apply(2_000, SetupInput::Gate(blocked));
+        assert_eq!(
+            (view.stage, view.failure),
+            (Stage::Identify, Some(Failure::HubRunning))
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SetupAudioCue::Say { wav, .. }) if wav == b"stopped"
+        ));
+
+        control.close_attempt();
+        apply(2_001, SetupInput::Tick);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [SetupAudioCue::Hush]);
+        assert!(control.snapshot());
+
+        apply(2_002, SetupInput::Start);
+        apply(2_003, SetupInput::Gate(allowed));
+        let view = apply(32_003, SetupInput::Tick);
+        assert_eq!(
+            (view.stage, view.failure),
+            (Stage::Identify, Some(Failure::HubRunning))
+        );
+        assert!(rx.try_iter().next().is_none());
+
+        let view = apply(32_004, SetupInput::Start);
+        assert_eq!((view.stage, view.failure), (Stage::Identify, None));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SetupAudioCue::Say { wav, .. }) if wav == TEST_CLIP.wav
+        ));
     }
 }
