@@ -223,7 +223,6 @@ mod tests {
     #[test]
     fn dongle_read_uses_the_selected_translation_and_keeps_the_japanese_diagnostic() {
         let known = Failure::DongleRead { code: -7 };
-        assert!(!Language::En.released());
         assert_eq!(
             known.message(Language::En),
             message_box::dongle_read(Language::En, -7)

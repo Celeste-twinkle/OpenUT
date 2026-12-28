@@ -164,6 +164,7 @@ fn header(
         let max_x = x - 12.0;
         if max_x > left {
             draw_host(
+                language,
                 ui,
                 Rect::from_min_max(pos2(left, row.top()), pos2(max_x, row.bottom())),
                 tracker,
@@ -201,7 +202,7 @@ fn header(
 }
 
 #[cfg(windows)]
-fn draw_host(ui: &egui::Ui, rect: Rect, tracker: HostHeader<'_>) {
+fn draw_host(language: Language, ui: &egui::Ui, rect: Rect, tracker: HostHeader<'_>) {
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let center = rect.center().y;
     render::draw_tracker_scaled(
@@ -217,15 +218,22 @@ fn draw_host(ui: &egui::Ui, rect: Rect, tracker: HostHeader<'_>) {
     } else {
         center
     };
-    let star = painter.text(
-        pos2(x, name_y),
-        Align2::LEFT_CENTER,
-        "★",
-        font(14.0, true),
-        INK,
-    );
+    let star_right = if language == Language::Ja {
+        painter
+            .text(
+                pos2(x, name_y),
+                Align2::LEFT_CENTER,
+                "★",
+                font(14.0, true),
+                INK,
+            )
+            .right()
+    } else {
+        render::draw_host_star(&painter, pos2(x + 7.0, name_y), INK);
+        x + 14.0
+    };
     painter.text(
-        pos2(star.right() + 4.0, name_y),
+        pos2(star_right + 4.0, name_y),
         Align2::LEFT_CENTER,
         tracker.name,
         font(14.0, true),
