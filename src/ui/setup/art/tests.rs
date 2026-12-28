@@ -1,5 +1,5 @@
 use openut::language::Language;
-use openut_runtime::setup::scan::ScanHeight;
+use openut_runtime::setup::scan::{ScanHeight, TurnDirection};
 use openut_runtime::setup::{
     AreaOutcome, Failure, Setup, SetupArea, SetupConfig, Stage, StartSent,
 };
@@ -62,6 +62,48 @@ fn has_ring(shapes: &[Shape], stroke_width: f32) -> bool {
     shapes.iter().any(|shape| {
         matches!(shape, Shape::Circle(circle) if circle.radius == 184.0 && circle.stroke.width == stroke_width)
     })
+}
+
+#[test]
+fn turn_arrows_follow_the_announced_direction() {
+    for (turn, arrow) in [
+        (None, [(178.0, 132.0), (246.0, 200.0), (178.0, 268.0)]),
+        (
+            Some(TurnDirection::Right),
+            [(178.0, 132.0), (246.0, 200.0), (178.0, 268.0)],
+        ),
+        (
+            Some(TurnDirection::Left),
+            [(222.0, 132.0), (154.0, 200.0), (222.0, 268.0)],
+        ),
+    ] {
+        let mut view = finished_area(3, AreaOutcome::Done, [2; 4]);
+        view.stage = Stage::LowScan;
+        view.step = 4;
+        let index = u8::from(turn.is_some());
+        view.area = Some(SetupArea {
+            index,
+            height: ScanHeight::Low,
+            wall: index,
+        });
+        view.areas = [AreaOutcome::Todo; 8];
+        view.areas[usize::from(index)] = AreaOutcome::Done;
+        view.turn = turn;
+
+        let ctx = egui::Context::default();
+        let shapes = paint(&ctx, &mut Art::default(), &view, 1.0, false);
+        let lines: Vec<_> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::LineSegment { points, stroke } if *stroke == Stroke::new(20.0, INK) => {
+                    Some(*points)
+                }
+                _ => None,
+            })
+            .collect();
+        let [a, b, c] = arrow.map(|(x, y)| pos2(x, y));
+        assert_eq!(lines, [[a, b], [b, c]], "{turn:?}");
+    }
 }
 
 #[test]

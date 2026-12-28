@@ -134,8 +134,13 @@ impl Motion {
             }
         }
 
-        if !lost && cue == ScanCue::TurnRight {
-            canvas.path(&[(178.0, 132.0), (246.0, 200.0), (178.0, 268.0)], 20.0, INK);
+        let arrow = match (lost, cue) {
+            (false, ScanCue::TurnLeft) => Some([(222.0, 132.0), (154.0, 200.0), (222.0, 268.0)]),
+            (false, ScanCue::TurnRight) => Some([(178.0, 132.0), (246.0, 200.0), (178.0, 268.0)]),
+            _ => None,
+        };
+        if let Some(points) = arrow {
+            canvas.path(&points, 20.0, INK);
             self.pose = None;
         } else {
             let target = target_pose(view.aim, view.orientation);
