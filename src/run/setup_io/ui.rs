@@ -8,7 +8,7 @@ use openut_core::display::{DeviceRow, DisplayModel};
 use openut_runtime::setup::scan::ReachAngles;
 use openut_runtime::setup::{Failure, SetupView};
 
-use super::SetupStartError;
+use super::{SetupStartError, SetupVoiceControl};
 use crate::run::ActionRejected;
 use crate::run::frequency::FrequencySettings;
 use crate::run::setup_cue::SetupAudioCue;
@@ -37,6 +37,7 @@ struct Latest {
 pub(in crate::run) struct SetupUiControl {
     actions: SyncSender<SetupAction>,
     latest: Arc<Mutex<Latest>>,
+    voice_guide: SetupVoiceControl,
 }
 
 pub(in crate::run) fn channel(
@@ -44,6 +45,7 @@ pub(in crate::run) fn channel(
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
     cues: SyncSender<SetupAudioCue>,
+    voice_guide: SetupVoiceControl,
 ) -> (SetupUiControl, SetupUiRuntime) {
     let (actions, incoming) = mpsc::sync_channel(4);
     let latest = Arc::new(Mutex::new(Latest::default()));
@@ -54,11 +56,23 @@ pub(in crate::run) fn channel(
         stop,
         quit,
         cues,
+        voice_guide: voice_guide.clone(),
     };
-    (SetupUiControl { actions, latest }, runtime)
+    (
+        SetupUiControl {
+            actions,
+            latest,
+            voice_guide,
+        },
+        runtime,
+    )
 }
 
 impl SetupUiControl {
+    pub(in crate::run) fn voice_guide(&self) -> SetupVoiceControl {
+        self.voice_guide.clone()
+    }
+
     pub(in crate::run) fn snapshot(&self) -> Option<SetupSnapshot> {
         self.latest.lock().ok()?.snapshot.clone()
     }
@@ -79,6 +93,7 @@ pub(in crate::run) struct SetupUiRuntime {
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
     cues: SyncSender<SetupAudioCue>,
+    voice_guide: SetupVoiceControl,
 }
 
 impl SetupUiRuntime {
@@ -92,6 +107,14 @@ impl SetupUiRuntime {
 
     pub(in crate::run) fn quit_requested(&self) -> bool {
         self.quit.load(Ordering::Relaxed)
+    }
+
+    pub(in crate::run) fn quit_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.quit)
+    }
+
+    pub(in crate::run) fn voice_guide(&self) -> SetupVoiceControl {
+        self.voice_guide.clone()
     }
 
     pub(in crate::run) fn cue_sender(&self) -> SyncSender<SetupAudioCue> {

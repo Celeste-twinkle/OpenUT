@@ -4,7 +4,7 @@ use openut_core::display::{CalibrationView, MapView};
 use openut_dongle::record::TrackerLabel;
 use openut_space::Quat;
 
-use super::scan::{Aim, AreaQuality, ScanHeight, ScanHint, Scanner};
+use super::scan::{Aim, AreaQuality, ScanHeight, ScanHint, Scanner, TurnDirection};
 use super::{Failure, Setup, Stage, StartSent};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,12 +65,16 @@ pub struct SetupView {
     pub host: Option<TrackerLabel>,
     pub identify_blinking: bool,
     pub level_ok: bool,
+    /// This input tried to set the center with a valid, nonlevel tracked pose.
+    pub center_rejected: bool,
     pub area: Option<SetupArea>,
     pub areas: [AreaOutcome; 8],
     pub marks: [u8; 4],
     pub armed: bool,
     pub area_done: bool,
     pub next_area_started: bool,
+    /// The actual turn adopted at area one, if it has started.
+    pub turn: Option<TurnDirection>,
     pub aim: Option<Aim>,
     pub orientation: Option<Quat>,
     pub hint: Option<SetupHint>,
@@ -148,12 +152,14 @@ impl Setup {
             host: attempt.host.map(|host| host.target.label),
             identify_blinking: !attempt.stopped() && attempt.stage == Stage::Identify,
             level_ok,
+            center_rejected: attempt.center_rejected,
             area,
             areas,
             marks,
             armed: scan.is_some_and(|view| view.armed),
             area_done: scan.is_some_and(|view| view.area_done),
             next_area_started: attempt.next_area_started,
+            turn: attempt.scanner.as_ref().and_then(Scanner::turn_direction),
             aim: scan.and_then(|view| view.aim),
             orientation: scan.and_then(|view| view.orientation),
             hint,

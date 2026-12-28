@@ -21,8 +21,10 @@ use crate::language::Language;
 
 mod estimate;
 mod release;
+mod setup_voice;
 mod ui_language;
 pub use release::ReleaseSettings;
+pub use setup_voice::SetupVoiceSettings;
 pub use ui_language::{UiLanguage, UiLanguageWarning};
 
 #[cfg(test)]
@@ -1163,6 +1165,23 @@ fn invalid_config() -> io::Error {
         io::ErrorKind::InvalidData,
         "could not rewrite config settings",
     )
+}
+
+/// Writes one preference atomically without discarding any other settings.
+fn set_flag(path: &Path, section: &str, key: &str, enabled: bool) -> io::Result<()> {
+    let mut table = match fs::read_to_string(path) {
+        Ok(text) => toml::from_str::<Table>(&text).map_err(|_| invalid_config())?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Table::new(),
+        Err(error) => return Err(error),
+    };
+    let section = table
+        .entry(section.to_owned())
+        .or_insert_with(|| Value::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(invalid_config)?;
+    section.insert(key.to_owned(), Value::Boolean(enabled));
+    let text = toml::to_string_pretty(&table).map_err(|_| invalid_config())?;
+    crate::paths::replace_file(path, text.as_bytes())
 }
 
 /// Applies named engine sections, leaving the engine unchanged on an invalid option.

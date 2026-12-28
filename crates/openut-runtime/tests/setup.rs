@@ -4,7 +4,7 @@ use openut_core::display::{CalibrationView, MapView};
 use openut_core::event::PoseStatus;
 use openut_dongle::record::TrackerLabel;
 use openut_runtime::setup::scan::{
-    AreaQuality, ProgressMode, ScanConfig, ScanHeight, ScanSettings,
+    AreaQuality, ProgressMode, ScanConfig, ScanHeight, ScanSettings, TurnDirection,
 };
 use openut_runtime::setup::{
     AreaOutcome, Failure, MapReport, SaveReason, Saving, Setup, SetupConfig, SetupConnection,
@@ -1213,6 +1213,43 @@ fn low_intro_waits_for_a_level_target_hold_after_its_minimum() {
 }
 
 #[test]
+fn snapshot_reports_the_chosen_turn_only_once_area_one_starts() {
+    let (host, _) = demo_connections();
+    for (angle, expected) in [(90.0, TurnDirection::Left), (-90.0, TurnDirection::Right)] {
+        let mut run = Harness::new(SetupConfig {
+            scan: ScanConfig::try_from(ScanSettings {
+                area_max: Duration::from_millis(10),
+                ..ScanSettings::default()
+            })
+            .unwrap(),
+            ..SetupConfig::default()
+        });
+        run.reach_center(host);
+        assert_eq!(run.setup.view().turn, None);
+        run.after(1, Input::Button(host));
+        run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+        run.tick(4_000);
+        assert_eq!(run.setup.view().area.unwrap().index, 0);
+        assert_eq!(run.setup.view().turn, None);
+        run.tick(10);
+        assert!(run.setup.view().area_done);
+
+        run.after(1, pose(host, PoseStatus::Ok, Some(looking(angle, 0.0))));
+        run.tick(1_500);
+        assert_eq!(run.setup.view().turn, None);
+        assert!(!run.setup.view().next_area_started);
+        run.tick(2_899);
+        let view = run.setup.view();
+        assert_eq!(view.area.unwrap().index, 1);
+        assert!(view.next_area_started);
+        assert_eq!(view.turn, Some(expected));
+        run.tick(0);
+        assert!(!run.setup.view().next_area_started);
+        assert_eq!(run.setup.view().turn, Some(expected));
+    }
+}
+
+#[test]
 fn a_pending_height_has_no_area_timeout_and_still_honors_cancel_and_overall_timeout() {
     let (host, _) = demo_connections();
     for cancel in [false, true] {
@@ -1883,6 +1920,39 @@ fn starting_stop_reports_missing_proofs_and_center_buttons_log_rejections() {
             angle_tenths: Some(600)
         }
     )));
+}
+
+#[test]
+fn center_rejection_is_a_one_input_pulse_only_for_the_hosts_nonlevel_tracked_press() {
+    let (host, other) = demo_connections();
+    let mut run = Harness::new(SetupConfig::default());
+    run.reach_center(host);
+    run.after(1, Input::Connected(other));
+    let tilted = looking(0.0, 60.0);
+    run.after(1, pose(host, PoseStatus::Ok, Some(tilted)));
+    assert!(!run.setup.view().level_ok);
+    assert!(!run.setup.view().center_rejected);
+    run.after(1, Input::Button(other));
+    assert!(!run.setup.view().center_rejected);
+    assert!(!kinds(run.after(1, Input::Button(host))).contains(&Send::SetCenter));
+    assert!(run.setup.view().center_rejected);
+    assert_eq!(run.setup.view().stage, Stage::Center);
+    run.tick(0);
+    assert!(!run.setup.view().center_rejected);
+    for (status, orientation) in [
+        (PoseStatus::RecentlyLost, Some(tilted)),
+        (PoseStatus::Ok, None),
+        (PoseStatus::Ok, Some(Quat::new(0.0, 0.0, 0.0, 0.0))),
+    ] {
+        run.after(1, pose(host, status, orientation));
+        assert!(!kinds(run.after(1, Input::Button(host))).contains(&Send::SetCenter));
+        assert!(!run.setup.view().center_rejected);
+        assert_eq!(run.setup.view().stage, Stage::Center);
+    }
+    run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+    assert!(kinds(run.after(1, Input::Button(host))).contains(&Send::SetCenter));
+    assert!(!run.setup.view().center_rejected);
+    assert_eq!(run.setup.view().stage, Stage::LowIntro);
 }
 
 #[test]

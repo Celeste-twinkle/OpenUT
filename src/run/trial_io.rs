@@ -23,7 +23,9 @@ use super::pairing_io::{self, PairingSnapshot, PairingUiControl};
 use super::power_io::{self, PowerSnapshot, PowerUiControl};
 #[cfg(windows)]
 use super::setup_cue::SetupAudioCue;
-use super::setup_io::{self, SetupAction, SetupSnapshot, SetupStartError, SetupUiControl};
+use super::setup_io::{
+    self, SetupAction, SetupSnapshot, SetupStartError, SetupUiControl, SetupVoiceControl,
+};
 
 /// The client state is unknown until its first successful connection. Retain
 /// enough changes between UI refreshes to preserve a connected-to-disconnected
@@ -75,6 +77,7 @@ impl TrialUiSession {
         let runtime_estimate = estimate.clone();
         let notify = NotifyControl::open(options.config_path.as_deref());
         let runtime_notify = notify.clone();
+        let voice_guide = SetupVoiceControl::open(options.config_path.as_deref());
         let stop = Arc::new(AtomicBool::new(false));
         let quit = Arc::new(AtomicBool::new(false));
         let (pairing, pairing_runtime) = pairing_io::channel(frequency.clone());
@@ -83,6 +86,7 @@ impl TrialUiSession {
             Arc::clone(&stop),
             Arc::clone(&quit),
             cues,
+            voice_guide,
         );
         let (power, power_runtime) =
             power_io::channel(frequency.clone(), Arc::clone(&stop), Arc::clone(&quit));
@@ -188,6 +192,9 @@ impl TrialUiSession {
     pub fn notify(&self) -> NotifyControl {
         self.notify.clone()
     }
+    pub fn setup_voice(&self) -> SetupVoiceControl {
+        self.setup.voice_guide()
+    }
     pub fn finished(&self) -> bool {
         self.worker.is_finished()
     }
@@ -277,6 +284,7 @@ mod tests {
             Arc::clone(&stop),
             Arc::clone(&quit),
             cues,
+            SetupVoiceControl::new(true),
         );
         let (power, _runtime) =
             power_io::channel(frequency.clone(), Arc::clone(&stop), Arc::clone(&quit));
@@ -504,6 +512,7 @@ mod tests {
             Arc::clone(&stop),
             Arc::clone(&quit),
             cues,
+            SetupVoiceControl::new(true),
         );
         let (power, power_runtime) =
             power_io::channel(frequency.clone(), Arc::clone(&stop), Arc::clone(&quit));

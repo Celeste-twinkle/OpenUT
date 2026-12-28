@@ -248,6 +248,7 @@ struct Attempt {
     scanner: Option<Scanner>,
     marks_by_finished_area: [u8; 8],
     next_area_started: bool,
+    center_rejected: bool,
     area_finished_on_input: bool,
     failure: Option<Failure>,
     cancelled: bool,
@@ -280,6 +281,7 @@ impl Attempt {
             scanner: None,
             marks_by_finished_area: [0; 8],
             next_area_started: false,
+            center_rejected: false,
             area_finished_on_input: false,
             failure: None,
             cancelled: false,
@@ -421,6 +423,7 @@ impl Setup {
     pub fn apply(&mut self, at_ms: u64, input: SetupInput) -> Vec<SetupOutput> {
         self.now_ms = self.now_ms.max(at_ms);
         self.attempt.next_area_started = false;
+        self.attempt.center_rejected = false;
         self.attempt.area_finished_on_input = false;
         let mut out = Vec::new();
 
@@ -964,16 +967,19 @@ impl Setup {
     fn center(&mut self, connection: SetupConnection, out: &mut Vec<SetupOutput>) {
         let orientation = self.host_orientation();
         let accepted = orientation.is_some_and(|pose| self.config.scan.level_ok(pose));
+        let angle_tenths = orientation
+            .and_then(|pose| self.config.scan.level_angle(pose))
+            .map(|degrees| (degrees * 10.0).round() as i32);
         self.log(SetupLogKind::CenterButton {
             accepted,
             tracked: self
                 .tracker(connection)
                 .is_some_and(|tracker| tracker.pose == Some(PoseStatus::Ok)),
-            angle_tenths: orientation
-                .and_then(|pose| self.config.scan.level_angle(pose))
-                .map(|degrees| (degrees * 10.0).round() as i32),
+            angle_tenths,
         });
         if !accepted {
+            // A missing or unusable tracked pose is not a level rejection.
+            self.attempt.center_rejected = angle_tenths.is_some();
             return;
         }
         if let Ok(scanner) = Scanner::new(

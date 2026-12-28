@@ -1,8 +1,6 @@
 //! Adapts GUI setup actions and tracker buttons to the run loop.
 
 use std::io::{self, Write};
-#[cfg(windows)]
-use std::sync::mpsc;
 
 use openut_command::Report;
 use openut_dongle::record::TrackerLabel;
@@ -19,6 +17,8 @@ use super::k4::SetupSender;
 use crate::language::Language;
 use crate::text;
 
+#[cfg(any(windows, test))]
+mod audio;
 #[cfg(test)]
 mod button_tests;
 #[cfg(test)]
@@ -28,8 +28,8 @@ mod readiness;
 #[cfg(any(windows, test))]
 mod ui;
 
-#[cfg(windows)]
-use super::setup_cue::{SetupAudioCue, SetupCues};
+#[cfg(any(windows, test))]
+pub use audio::SetupVoiceControl;
 #[cfg(windows)]
 pub(super) use readiness::probe_source;
 #[cfg(windows)]
@@ -65,10 +65,8 @@ pub(super) struct SetupRuntime {
     sends: Vec<SetupSend>,
     effects: Vec<SetupOutput>,
     next_display_ms: u64,
-    #[cfg(windows)]
-    cue_sender: Option<mpsc::SyncSender<SetupAudioCue>>,
-    #[cfg(windows)]
-    cues: SetupCues,
+    #[cfg(any(windows, test))]
+    audio: Option<audio::Audio>,
 }
 
 impl SetupRuntime {
@@ -82,10 +80,8 @@ impl SetupRuntime {
             sends: Vec::new(),
             effects: Vec::new(),
             next_display_ms: 0,
-            #[cfg(windows)]
-            cue_sender: None,
-            #[cfg(windows)]
-            cues: SetupCues::default(),
+            #[cfg(any(windows, test))]
+            audio: None,
         }
     }
 
@@ -133,8 +129,8 @@ impl SetupRuntime {
     }
 
     pub(super) fn apply(&mut self, at_ms: u64, input: SetupInput) {
-        #[cfg(windows)]
-        let previous = self.cue_sender.as_ref().map(|_| self.flow.view());
+        #[cfg(any(windows, test))]
+        let previous = self.audio.as_ref().map(|_| self.flow.view());
         for output in self.flow.apply(at_ms, input) {
             match output {
                 SetupOutput::Send(send) => self.sends.push(send),
@@ -143,10 +139,11 @@ impl SetupRuntime {
                 _ => self.effects.push(output),
             }
         }
-        #[cfg(windows)]
-        if let Some((sender, previous)) = self.cue_sender.as_ref().zip(previous) {
-            self.cues.emit(at_ms, previous, self.flow.view(), |cue| {
-                let _ = sender.try_send(SetupAudioCue::Effect(cue));
+        #[cfg(any(windows, test))]
+        if let Some((audio, previous)) = self.audio.as_mut().zip(previous) {
+            let language = crate::language::current();
+            audio.emit(at_ms, previous, self.flow.view(), |line| {
+                crate::voice::audio(language, line)
             });
         }
     }
@@ -182,7 +179,18 @@ impl SetupRuntime {
 
     #[cfg(windows)]
     pub(super) fn attach_ui(&mut self, ui: &SetupUiRuntime) {
-        self.cue_sender = Some(ui.cue_sender());
+        self.audio = Some(audio::Audio::new(
+            ui.cue_sender(),
+            ui.voice_guide(),
+            ui.quit_flag(),
+        ));
+    }
+
+    #[cfg(windows)]
+    pub(super) fn hush_voice_on_quit(&mut self, at_ms: u64) {
+        if let Some(audio) = &mut self.audio {
+            audio.hush_on_quit(at_ms, self.flow.view());
+        }
     }
 
     pub(super) fn start_from_ui(&mut self, at_ms: u64) -> Result<(), SetupStartError> {

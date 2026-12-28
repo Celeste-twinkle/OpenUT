@@ -6,6 +6,8 @@ use std::path::Path;
 
 use toml::{Table, Value};
 
+use super::set_flag;
+
 /// Preferences shared by both desktop launch modes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReleaseSettings {
@@ -62,22 +64,6 @@ impl ReleaseSettings {
     pub fn set_update_beta(path: &Path, value: bool) -> io::Result<()> {
         set_flag(path, "update", "beta", value)
     }
-}
-
-fn set_flag(path: &Path, section: &str, key: &str, enabled: bool) -> io::Result<()> {
-    let mut table = match fs::read_to_string(path) {
-        Ok(text) => toml::from_str::<Table>(&text).map_err(|_| super::invalid_config())?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Table::new(),
-        Err(error) => return Err(error),
-    };
-    let section = table
-        .entry(section.to_owned())
-        .or_insert_with(|| Value::Table(Table::new()))
-        .as_table_mut()
-        .ok_or_else(super::invalid_config)?;
-    section.insert(key.to_owned(), Value::Boolean(enabled));
-    let text = toml::to_string_pretty(&table).map_err(|_| super::invalid_config())?;
-    crate::paths::replace_file(path, text.as_bytes())
 }
 
 #[cfg(test)]
