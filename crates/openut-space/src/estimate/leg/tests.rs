@@ -163,6 +163,38 @@ fn compares_circle_search_with_point_one_degree_exhaustive_search() {
 }
 
 #[test]
+fn resolves_the_minimum_on_both_sides_of_each_hip_limit() {
+    // With this tracker pitch, the world hip bend is the circle angle minus 0.7 rad.
+    let circle = Circle::new(
+        real_model(),
+        rx(-0.7),
+        Torso {
+            position: Vec3::new(0.0, 1.0, 0.0),
+            rotation: Quat::IDENTITY,
+            variance: 0.0,
+        },
+        fit_baselines(),
+    )
+    .unwrap();
+    for hip_limit in [-30.0_f64, 135.0] {
+        for offset in [0.0, -0.25, -0.05, 0.05, 0.25] {
+            let target = circle.point((hip_limit + offset).to_radians() + 0.7);
+            let cost = |angle| circle.cost(angle, target, 0.1);
+            let (angle, _) = Branch::default().choose(0, cost).unwrap();
+            let exhaustive = (0..3600)
+                .map(|i| (f64::from(i) * 0.1).to_radians())
+                .min_by(|&a, &b| cost(a).total_cmp(&cost(b)))
+                .unwrap();
+            let distance = (circle.point(angle) - circle.point(exhaustive)).norm();
+            assert!(
+                distance <= 0.001,
+                "hip limit {hip_limit}°, offset {offset}°: {distance} m"
+            );
+        }
+    }
+}
+
+#[test]
 fn penalizes_the_bend_beyond_the_hips_range() {
     let circle = Circle {
         hip: Vec3::ZERO,

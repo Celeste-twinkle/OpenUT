@@ -20,7 +20,7 @@ pub fn generate(catalog: &Catalog) -> Generated {
 }
 
 /// `zh-Hans` becomes `ZhHans`.
-fn variant(tag: &str) -> String {
+pub(crate) fn variant(tag: &str) -> String {
     tag.split('-')
         .map(|part| {
             let (first, rest) = part.split_at(1);

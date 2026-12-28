@@ -466,21 +466,43 @@ struct Minimum {
 }
 
 fn refine(mut best: Minimum, cost: &impl Fn(f64) -> f64) -> Minimum {
-    // Three bounded parabolic refinements also handle a minimum on the edge
-    // of the hip range, where the distance and penalty curvatures can differ.
-    let mut step = STEP;
-    for _ in 0..3 {
-        let left = cost(best.angle - step);
-        let right = cost(best.angle + step);
-        let curve = left + right - 2.0 * best.cost;
-        if curve > 0.0 {
-            let angle = best.angle + (0.5 * (left - right) / curve).clamp(-1.0, 1.0) * step;
-            let value = cost(angle);
-            if value < best.cost {
-                best = Minimum { angle, cost: value };
-            }
+    let at = |angle| Minimum {
+        angle,
+        cost: cost(angle),
+    };
+    let mut lo = best.angle - STEP;
+    let mut hi = best.angle + STEP;
+    let left = cost(lo);
+    let right = cost(hi);
+    let curve = left + right - 2.0 * best.cost;
+    if curve > 0.0 {
+        let interpolated = at(best.angle + (0.5 * (left - right) / curve).clamp(-1.0, 1.0) * STEP);
+        if interpolated.cost < best.cost {
+            best = interpolated;
         }
-        step *= 0.2;
+    }
+
+    // The hip penalty changes curvature at its limits. Keep the original
+    // bracket after interpolation and narrow it to less than 0.02°, reusing
+    // one cost per step. A smaller parabola around the last guess can miss.
+    const GOLDEN: f64 = 0.618_033_988_749_894_8;
+    let mut a = at(hi - GOLDEN * (hi - lo));
+    let mut b = at(lo + GOLDEN * (hi - lo));
+    for _ in 0..14 {
+        if a.cost <= b.cost {
+            hi = b.angle;
+            b = a;
+            a = at(hi - GOLDEN * (hi - lo));
+        } else {
+            lo = a.angle;
+            a = b;
+            b = at(lo + GOLDEN * (hi - lo));
+        }
+    }
+    for candidate in [a, b] {
+        if candidate.cost < best.cost {
+            best = candidate;
+        }
     }
     best
 }
