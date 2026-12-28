@@ -1,0 +1,3 @@
+# 音声の出どころと、読み上げる文・画面の文・WAV の SHA-256 を記録します。
+# cargo run -p openut-text -- voice record --language <言語> --model <名前> --revision <版> --reference <SHA-256>
+# cargo run -p openut-text -- voice accept --language <言語> <項目>
