@@ -548,7 +548,7 @@ impl Window {
                     Some(SetupAction::Cancel) => {
                         self.rejected = session.setup_action(SetupAction::Cancel).err()
                     }
-                    None => {}
+                    None => session.setup_voice().close_attempt(),
                 }
                 ui.ctx().request_repaint();
             }

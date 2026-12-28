@@ -65,6 +65,8 @@ pub mod setup_cue;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod setup_io;
+#[cfg(any(windows, test))]
+mod setup_voice;
 #[cfg(windows)]
 mod stop_windows;
 #[cfg(windows)]
@@ -1669,6 +1671,7 @@ mod windows {
 
                 {
                     if let Some(setup) = setup.as_mut() {
+                        setup.hush_voice_on_quit(stopped_at);
                         setup.set_gate(stopped_at, openut_runtime::setup::SetupGate::default());
                     }
                     if let Some(power) = power.as_mut() {
