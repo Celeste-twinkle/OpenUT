@@ -112,3 +112,4 @@ When pasting logs into an issue or PR, replace and remove **serial numbers, wire
 - HTC binaries and firmware, third-party code without a license notice, and un-anonymized user logs aren't included in this repository.
 - License: MIT License ([LICENSE](../../../LICENSE))
 - `.claude/skills/` contains skills used by AI development agents and isn't part of OpenUT. Each skill follows its original distribution license ([.claude/skills/README.md](../../../.claude/skills/README.md)).
+- This translation was created by AI. To suggest a correction, [open an issue](https://github.com/Rytaryu/OpenUT/issues/new).
