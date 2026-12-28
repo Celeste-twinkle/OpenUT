@@ -122,6 +122,7 @@ fn run_inner(
                         version: &version,
                         rows: settings_rows,
                         frequency: None,
+                        voice_guide: None,
                     },
                     &mut settings,
                     &mut selected_notify,
@@ -155,6 +156,7 @@ fn run_inner(
                         }
                         SettingRow::Language
                         | SettingRow::Startup
+                        | SettingRow::SetupVoiceGuide
                         | SettingRow::EstimateMode
                         | SettingRow::PowerFrequency
                         | SettingRow::UpdateCheck

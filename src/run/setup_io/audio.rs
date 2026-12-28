@@ -1,8 +1,8 @@
 //! Send setup effects and optional voice commands through the same bounded queue.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc::SyncSender};
+use std::{io, path::Path};
 
 use openut_runtime::setup::{SetupView, Stage};
 
@@ -35,6 +35,14 @@ impl SetupVoiceControl {
 
     pub fn snapshot(&self) -> bool {
         self.0.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Apply a settings choice to the running setup only once it is saved.
+    pub fn select(&self, config: Option<&Path>, enabled: bool) -> io::Result<()> {
+        let path = config.ok_or(io::ErrorKind::NotFound)?;
+        SetupVoiceSettings::set_voice_guide(path, enabled)?;
+        self.set(enabled);
+        Ok(())
     }
 
     /// Update the running switch after a setting has been saved.
@@ -172,6 +180,57 @@ mod tests {
             rx.try_iter().collect::<Vec<_>>(),
             [SetupAudioCue::Effect(SetupCue::AreaStarted)]
         );
+    }
+
+    #[test]
+    fn saved_voice_selection_updates_live_speech_without_disabling_effects() -> io::Result<()> {
+        let directory = crate::paths::TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        std::fs::write(&path, "[setup]\nintro_s = 5\n")?;
+        let control = SetupVoiceControl::open(Some(&path));
+        let (tx, rx) = mpsc::sync_channel(4);
+        let mut audio = Audio::new(tx, control.clone(), Arc::default());
+        let (before, after) = start_area();
+        let stable = SetupView {
+            next_area_started: false,
+            ..after
+        };
+        let clip = |_| Some(TEST_CLIP);
+        audio.emit(1_000, before, after, clip);
+        assert!(matches!(
+            rx.try_iter().collect::<Vec<_>>().as_slice(),
+            [
+                SetupAudioCue::Effect(SetupCue::AreaStarted),
+                SetupAudioCue::Say { .. }
+            ]
+        ));
+
+        assert!(control.select(Some(&directory.0), false).is_err());
+        assert!(control.snapshot());
+        audio.emit(1_001, stable, stable, clip);
+        assert!(rx.try_recv().is_err());
+        assert!(SetupVoiceSettings::read(Some(&path)).voice_guide);
+
+        control.select(Some(&path), false)?;
+        assert!(!control.snapshot());
+        assert!(!SetupVoiceSettings::read(Some(&path)).voice_guide);
+        let saved = toml::from_str::<toml::Table>(&std::fs::read_to_string(&path)?).unwrap();
+        assert_eq!(saved["setup"]["intro_s"].as_integer(), Some(5));
+        audio.emit(1_002, stable, after, clip);
+        audio.emit(1_003, stable, stable, clip);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                SetupAudioCue::Effect(SetupCue::AreaStarted),
+                SetupAudioCue::Hush
+            ]
+        );
+
+        control.select(Some(&path), true)?;
+        assert!(SetupVoiceSettings::read(Some(&path)).voice_guide);
+        audio.emit(1_004, stable, before, clip);
+        assert!(matches!(rx.try_recv(), Ok(SetupAudioCue::Say { .. })));
+        Ok(())
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub(in crate::ui::desktop) struct SettingsView<'a> {
     pub(in crate::ui::desktop) version: &'a str,
     pub(in crate::ui::desktop) rows: &'a [SettingRow],
     pub(in crate::ui::desktop) frequency: Option<FrequencyView>,
+    pub(in crate::ui::desktop) voice_guide: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -29,6 +30,7 @@ pub(in crate::ui::desktop) struct SettingsResponse {
     pub(in crate::ui::desktop) display_language: Option<UiLanguage>,
     pub(in crate::ui::desktop) frequency: Option<u8>,
     pub(in crate::ui::desktop) estimate_mode: Option<EstimateMode>,
+    pub(in crate::ui::desktop) voice_guide: Option<bool>,
     pub(in crate::ui::desktop) action: Option<crate::ui::release::Action>,
 }
 
@@ -120,17 +122,20 @@ pub(in crate::ui::desktop) fn settings(
                                     language::row(ui, view, state, menu_input);
                                 ui.add_space(12.0);
                             }
+                            let mut voice = view.voice_guide;
                             (result.frequency, result.estimate_mode) = if menu_active {
                                 ui.scope(|ui| {
                                     let opacity = ui.opacity();
                                     ui.disable();
                                     ui.set_opacity(opacity);
-                                    general_settings(ui, view, notify, autostart, state)
+                                    general_settings(ui, view, notify, autostart, &mut voice, state)
                                 })
                                 .inner
                             } else {
-                                general_settings(ui, view, notify, autostart, state)
+                                general_settings(ui, view, notify, autostart, &mut voice, state)
                             };
+                            result.voice_guide =
+                                voice.filter(|&enabled| Some(enabled) != view.voice_guide);
                         }
                         SettingsPage::Version => {
                             result.action = release::version(ui, language, view.version, state);
@@ -181,6 +186,7 @@ fn general_settings(
     view: SettingsView<'_>,
     notify: &mut NotifyConfig,
     autostart: &mut bool,
+    voice: &mut Option<bool>,
     state: &SettingsState,
 ) -> (Option<u8>, Option<EstimateMode>) {
     let SettingsView {
@@ -216,6 +222,13 @@ fn general_settings(
             SettingRow::DesktopNotification,
             settings::notify_on_desktop(language),
             &mut notify.desktop,
+        ));
+    }
+    if let Some(enabled) = voice {
+        notifications.push((
+            SettingRow::SetupVoiceGuide,
+            settings::setup_voice_guide(language),
+            enabled,
         ));
     }
     switches(ui, language, notifications, save_error);
@@ -540,6 +553,7 @@ mod tests {
             version,
             rows,
             frequency,
+            voice_guide: None,
         }
     }
 
@@ -680,6 +694,86 @@ mod tests {
         );
         output.textures_delta.clear();
         (result, output)
+    }
+
+    #[test]
+    fn voice_guidance_is_the_third_notification_switch_and_accepts_keyboard_input() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = SettingsState::default();
+        state.release.integrated = true;
+        let view = SettingsView {
+            voice_guide: Some(true),
+            ..view("0.1.0", general_rows(true, true, true), None)
+        };
+        let name = settings::setup_voice_guide(JA);
+        let (_, output) = language_frame(&ctx, &mut state, view, Vec::new());
+        let label = text_rect(&output.shapes, name);
+        let vr = text_rect(&output.shapes, settings::notify_in_vr(JA));
+        let desktop = text_rect(&output.shapes, settings::notify_on_desktop(JA));
+        assert_eq!(desktop.center().y - vr.center().y, 52.0);
+        assert_eq!(label.center().y - desktop.center().y, 52.0);
+        let notifications = cards(&output.shapes)
+            .into_iter()
+            .find(|panel| panel.contains_rect(label))
+            .expect("notification switch group");
+        assert!(notifications.contains_rect(vr) && notifications.contains_rect(desktop));
+        assert_eq!(notifications.height(), 3.0 * 52.0);
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let voice = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(name))
+            .expect("voice guidance has a named accessibility node");
+        assert_eq!(voice.1.role(), egui::Role::CheckBox);
+        assert_eq!(voice.1.toggled(), Some(egui::accesskit::Toggled::True));
+
+        let toggle = Rect::from_center_size(
+            pos2(notifications.right() - 36.0, notifications.top() + 130.0),
+            vec2(40.0, 20.0),
+        );
+        let focused = (0..12).any(|_| {
+            let mut tab = key(egui::Key::Tab);
+            tab.push(egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let (_, output) = language_frame(&ctx, &mut state, view, tab);
+            output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape,
+                    Shape::Rect(shape) if shape.rect == toggle.expand(2.0)
+                        && shape.stroke == Stroke::new(2.0, INK))
+            })
+        });
+        assert!(focused, "voice guidance is reachable by Tab");
+        assert_eq!(
+            language_frame(&ctx, &mut state, view, key(egui::Key::Space))
+                .0
+                .voice_guide,
+            Some(false)
+        );
+
+        state.save_result(SettingRow::SetupVoiceGuide, false);
+        let (_, output) = language_frame(&ctx, &mut state, view, Vec::new());
+        let error = text_rect(&output.shapes, SAVE_ERROR_TEXT);
+        assert!(error.top() > label.bottom());
+        assert!(cards(&output.shapes).iter().any(|panel| {
+            panel.contains_rect(label)
+                && panel.contains_rect(error)
+                && panel.height() == 3.0 * 52.0 + 28.0
+        }));
+
+        let hidden = SettingsView {
+            voice_guide: None,
+            ..view
+        };
+        let (response, output) = language_frame(&ctx, &mut state, hidden, Vec::new());
+        assert_eq!(response.voice_guide, None);
+        assert_eq!(text_count(&output.shapes, name), 0);
+        assert_eq!(text_count(&output.shapes, SAVE_ERROR_TEXT), 0);
     }
 
     fn combo_bounds(output: &egui::FullOutput) -> Rect {
