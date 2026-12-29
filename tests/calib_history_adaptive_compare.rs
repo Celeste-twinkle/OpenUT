@@ -1,4 +1,4 @@
-//! CA-17 keeps adaptive and frozen historical rules on the same synthetic records.
+//! CA-17 and CA-18 compare independent histories on the same synthetic records.
 use openut::calib_attempt::{self, AttemptEnd};
 use openut::calib_compare::{Method, compare_directory, compare_directory_with_history_clears};
 use openut::calib_flow::{AttemptDiagnostics, replay_attempt};
@@ -251,4 +251,126 @@ fn explicit_clear_applies_before_both_histories_and_repeated_runs_are_byte_exact
         outputs.push(out);
     }
     assert_eq!(outputs[0], outputs[1]);
+}
+
+#[test]
+fn carrying_restarts_at_each_clear_and_replays_with_the_reported_prior() {
+    let folder = Folder::new();
+    for (i, marker) in [
+        (0, None),
+        (1, None),
+        (2, None),
+        (3, None),
+        (4, None),
+        (
+            5,
+            Some(Marker {
+                source: Some(ScalePriorSource::MapChanged),
+                check: None,
+            }),
+        ),
+        (
+            6,
+            Some(Marker {
+                source: None,
+                check: Some(ScaleHistoryMapCheck {
+                    changed: true,
+                    reason: Some(ScaleHistoryMapReason::AxisMap),
+                    hand_distance_m: None,
+                }),
+            }),
+        ),
+    ] {
+        folder.write(&format!("{}.json", 9 - i), i, true, marker);
+    }
+
+    let clear = [PathBuf::from("6.json")];
+    let methods = [Method::Hist, Method::HistCarry];
+    let run =
+        || compare_directory_with_history_clears(&folder.0, &methods, &clear, |_| {}).unwrap();
+    let report = run();
+    for i in [3, 5, 6] {
+        let record = &report.records[i];
+        let history = record.history.as_ref().unwrap();
+        let carry = history.carry.unwrap();
+        let inherited = carry.carried.unwrap();
+        assert_eq!(carry.prior.count, 0);
+        assert_eq!(carry.prior.source, ScalePriorSource::History);
+        assert_eq!(carry.prior.center, inherited.center);
+        assert!((carry.prior.sd - inherited.se.hypot(0.005_f64.hypot(0.005))).abs() < 1e-12);
+        assert_eq!(
+            (history.adaptive.prior.center, history.adaptive.prior.sd),
+            (1.0, 0.05)
+        );
+        assert!(if i == 3 {
+            history.cleared_before
+        } else {
+            history.adaptive.map_changed
+        });
+
+        let trace = calib_attempt::read_with_refinement_defaults(&folder.0.join(&record.file_name))
+            .unwrap()
+            .0;
+        let mut config = trace.config.clone();
+        config.fit.scale_method = ScaleMethod::Staged;
+        config.fit.scale_estimator = ScaleEstimator::Accel;
+        config.fit.scale_prior_center = carry.prior.center;
+        config.fit.scale_prior_sd = carry.prior.sd;
+        config.fit.min_scale = 0.85;
+        config.fit.max_scale = 1.15;
+        let direct = replay_attempt(&trace, config).unwrap();
+        let fit = direct.trace.diagnostics.unwrap().fit.unwrap().fit.unwrap();
+        transform_close(
+            record.methods[1].transform.unwrap(),
+            OverlapTransform {
+                axis_map: fit.axis_map,
+                calibration: fit.calibration,
+                position_offset_ms: fit.offset_ms,
+            },
+        );
+    }
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    report.write_markdown(&mut first).unwrap();
+    run().write_markdown(&mut second).unwrap();
+    assert_eq!(first, second);
+    let text = String::from_utf8(first).unwrap();
+    assert!(
+        text.contains("| hist-carry 中心 | hist-carry 幅 | 引き継ぎの中心 | 引き継ぎの標準誤差 |")
+    );
+    assert!(text.contains("| 1.0000 | 0.0500 | - | - |"));
+    for row in text.lines().filter(|line| line.contains(".json |")) {
+        assert_eq!(row.matches('|').count(), 36);
+    }
+}
+
+#[test]
+fn carry_is_opt_in_and_exactly_matches_adaptive_without_a_clear() {
+    let folder = Folder::new();
+    for i in 0..4 {
+        folder.write(&format!("{i}.json"), i, true, None);
+    }
+    let report = compare_directory(&folder.0, &[Method::Hist, Method::HistCarry], |_| {}).unwrap();
+    for record in &report.records {
+        let history = record.history.as_ref().unwrap();
+        let carry = history.carry.unwrap();
+        assert_eq!(carry.carried, None);
+        assert_eq!(carry.prior, history.adaptive.prior);
+        assert_eq!(record.methods[0].transform, record.methods[1].transform);
+        assert_eq!(record.methods[0].failure, record.methods[1].failure);
+    }
+    let ordinary = compare_directory(&folder.0, &[Method::Hist], |_| {}).unwrap();
+    assert!(
+        ordinary
+            .records
+            .iter()
+            .all(|record| record.history.as_ref().unwrap().carry.is_none())
+    );
+    let mut text = Vec::new();
+    ordinary.write_markdown(&mut text).unwrap();
+    let text = String::from_utf8(text).unwrap();
+    assert!(!text.contains("hist-carry"));
+    for row in text.lines().filter(|line| line.contains(".json |")) {
+        assert_eq!(row.matches('|').count(), 32);
+    }
 }

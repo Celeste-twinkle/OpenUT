@@ -385,9 +385,14 @@ fn every_replay_method_matches_an_independent_replay_on_the_same_fixed_samples()
                             0.05
                         };
                 }
-                Method::Hist => {
+                Method::Hist | Method::HistCarry => {
                     config.fit.scale_estimator = ScaleEstimator::Accel;
-                    let prior = record.history.as_ref().unwrap().adaptive.prior;
+                    let history = record.history.as_ref().unwrap();
+                    let prior = if *method == Method::HistCarry {
+                        history.carry.unwrap().prior
+                    } else {
+                        history.adaptive.prior
+                    };
                     config.fit.scale_prior_center = prior.center;
                     config.fit.scale_prior_sd = prior.sd;
                 }
@@ -429,8 +434,8 @@ fn every_replay_method_matches_an_independent_replay_on_the_same_fixed_samples()
             checked += 1;
         }
     }
-    // The original 26 cases plus hist on both published synthetic records.
-    assert_eq!(checked, 28);
+    // The original 26 cases plus hist and hist-carry on both synthetic records.
+    assert_eq!(checked, 30);
     assert!(compared.cells.iter().all(|cell| cell.source == cell.target));
 }
 
