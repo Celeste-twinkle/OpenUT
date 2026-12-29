@@ -33,11 +33,20 @@ impl ComparisonReport {
                 "保存された診断"
             }
         )?;
-        writeln!(
+        let show_carry = self.methods.contains(&Method::HistCarry);
+        write!(
             out,
             "\n| 番号 | ファイル名 | off_pivot_rms_m | 区間（秒） | ŝ_s | ŝ_a | β̂（s²） | scale_se_used | 戻した理由 | 診断の失敗 | 評価から除く理由 | 履歴 ŝ | 履歴 se | 履歴への追加 | z | 外れた向き | 作り直し | 消去指定 | hist-3 中心 | 記録のscale_prior_center | 完了後の倍率（参考） | HAC標準誤差/倍率 | 完了後の秒 | 参考値なしの理由 | hist 中心 | hist 幅 | hist z | hist 外れたか | 地図変更 | 地図変更の理由 | 手の位置の距離(m) |"
         )?;
-        writeln!(out, "|{}|", ["---"; 31].join("|"))?;
+        if show_carry {
+            write!(
+                out,
+                " hist-carry 中心 | hist-carry 幅 | 引き継ぎの中心 | 引き継ぎの標準誤差 |"
+            )?;
+        }
+        writeln!(out)?;
+        let columns = if show_carry { 35 } else { 31 };
+        writeln!(out, "|{}|", ["---"; 35][..columns].join("|"))?;
         for (i, record) in self.records.iter().enumerate() {
             let d = record.diagnostics.as_ref();
             let h = record.history.as_ref();
@@ -78,7 +87,7 @@ impl ComparisonReport {
                 .and_then(|r| r.as_ref().err())
                 .map(|e| format!("{e:?}"))
                 .or_else(|| record.after_reference_failure.clone());
-            writeln!(
+            write!(
                 out,
                 "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 i + 1,
@@ -127,6 +136,19 @@ impl ComparisonReport {
                     .map_or("—", |reason| reason.name()),
                 number(map_check.and_then(|check| check.hand_distance_m)),
             )?;
+            if show_carry {
+                let carry = h.and_then(|h| h.carry);
+                let carried = carry.and_then(|h| h.carried);
+                write!(
+                    out,
+                    " {} | {} | {} | {} |",
+                    number(carry.map(|h| h.prior.center)),
+                    number(carry.map(|h| h.prior.sd)),
+                    carried.map_or_else(|| "-".into(), |value| number(Some(value.center))),
+                    carried.map_or_else(|| "-".into(), |value| number(Some(value.se))),
+                )?;
+            }
+            writeln!(out)?;
         }
         writeln!(out, "\n## 記録ごとの結果\n")?;
         writeln!(

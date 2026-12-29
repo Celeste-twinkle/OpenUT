@@ -2,8 +2,9 @@
 use crate::calib_attempt::{AttemptEnd, AttemptTrace};
 use crate::calib_flow::CalibrationFlowConfig;
 use openut_space::calib::{
-    FigureEightDiagnostics, ScaleHistory, ScaleHistoryEntry, ScaleHistoryMapCheck,
-    ScaleHistoryUpdate, ScalePrior, ScalePriorSource, scale_history_candidate,
+    CarryScaleHistory, FigureEightDiagnostics, ScaleHistory, ScaleHistoryCarry, ScaleHistoryEntry,
+    ScaleHistoryMapCheck, ScaleHistoryUpdate, ScalePrior, ScalePriorSource,
+    scale_history_candidate,
 };
 
 #[derive(Clone, Debug)]
@@ -17,6 +18,7 @@ pub struct HistoryReport {
     pub scale: Option<f64>,
     pub se: Option<f64>,
     pub adaptive: AdaptiveHistoryReport,
+    pub carry: Option<CarryHistoryReport>,
 }
 
 #[derive(Clone, Debug)]
@@ -28,6 +30,13 @@ pub struct AdaptiveHistoryReport {
     pub map_changed: bool,
     /// Recorded evidence only; comparisons never repeat the map-change decision.
     pub map_check: Option<ScaleHistoryMapCheck>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CarryHistoryReport {
+    /// Prior and inherited value before inserting this record.
+    pub prior: ScalePrior,
+    pub carried: Option<ScaleHistoryCarry>,
 }
 
 pub(super) fn recorded_map_change(trace: &AttemptTrace) -> (bool, Option<ScaleHistoryMapCheck>) {
@@ -45,14 +54,9 @@ pub(super) fn update(
     canonical: &CalibrationFlowConfig,
     diagnostics: Option<&FigureEightDiagnostics>,
 ) -> (Option<ScaleHistoryUpdate>, Option<String>) {
-    update_using(
-        history,
-        trace,
-        file_name,
-        canonical,
-        diagnostics,
-        ScaleHistory::add_legacy,
-    )
+    update_using(trace, file_name, canonical, diagnostics, |entry| {
+        history.add_legacy(entry)
+    })
 }
 
 pub(super) fn update_adaptive(
@@ -62,23 +66,29 @@ pub(super) fn update_adaptive(
     canonical: &CalibrationFlowConfig,
     diagnostics: Option<&FigureEightDiagnostics>,
 ) -> (Option<ScaleHistoryUpdate>, Option<String>) {
-    update_using(
-        history,
-        trace,
-        file_name,
-        canonical,
-        diagnostics,
-        ScaleHistory::add,
-    )
+    update_using(trace, file_name, canonical, diagnostics, |entry| {
+        history.add(entry)
+    })
 }
 
-fn update_using(
-    history: &mut ScaleHistory,
+pub(super) fn update_carry(
+    history: &mut CarryScaleHistory,
     trace: &AttemptTrace,
     file_name: &str,
     canonical: &CalibrationFlowConfig,
     diagnostics: Option<&FigureEightDiagnostics>,
-    add: fn(&mut ScaleHistory, ScaleHistoryEntry) -> ScaleHistoryUpdate,
+) {
+    update_using(trace, file_name, canonical, diagnostics, |entry| {
+        history.add(entry)
+    });
+}
+
+fn update_using(
+    trace: &AttemptTrace,
+    file_name: &str,
+    canonical: &CalibrationFlowConfig,
+    diagnostics: Option<&FigureEightDiagnostics>,
+    add: impl FnOnce(ScaleHistoryEntry) -> ScaleHistoryUpdate,
 ) -> (Option<ScaleHistoryUpdate>, Option<String>) {
     if trace.end != AttemptEnd::Completed {
         return (None, Some("not_completed".into()));
@@ -88,16 +98,13 @@ fn update_using(
     };
     match scale_history_candidate(&canonical.fit, diagnostics) {
         Ok((scale, se)) => (
-            Some(add(
-                history,
-                ScaleHistoryEntry {
-                    completed_at: trace.started_at_unix_ms.to_string(),
-                    attempt: file_name.to_owned(),
-                    scale,
-                    se,
-                    deviation: 0,
-                },
-            )),
+            Some(add(ScaleHistoryEntry {
+                completed_at: trace.started_at_unix_ms.to_string(),
+                attempt: file_name.to_owned(),
+                scale,
+                se,
+                deviation: 0,
+            })),
             None,
         ),
         Err(reason) => (Some(ScaleHistoryUpdate::skipped(reason)), None),

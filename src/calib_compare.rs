@@ -5,9 +5,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use openut_space::calib::{
-    FigureEightConfig, FigureEightDiagnostics, OverlapTransform, ScaleHistory, ScalePrior,
-    ScalePriorSource, TimedSample, evaluate_overlap_batch_on_interval, fit_after_reference,
-    select_overlap_interval,
+    CarryScaleHistory, FigureEightConfig, FigureEightDiagnostics, OverlapTransform, ScaleHistory,
+    ScalePrior, ScalePriorSource, TimedSample, evaluate_overlap_batch_on_interval,
+    fit_after_reference, select_overlap_interval,
 };
 use serde::Deserialize;
 
@@ -18,7 +18,7 @@ use crate::calib_flow::{CalibrationFlowConfig, replay_attempt};
 mod history;
 mod report;
 mod types;
-pub use history::{AdaptiveHistoryReport, HistoryReport};
+pub use history::{AdaptiveHistoryReport, CarryHistoryReport, HistoryReport};
 pub use types::{
     ComparisonReport, EvaluationCell, Method, MethodOutcome, RecordReport, SyntheticTruth,
 };
@@ -130,6 +130,9 @@ pub fn compare_directory_with_history_clears(
     let mut inputs = Vec::new();
     let mut history = ScaleHistory::default();
     let mut adaptive_history = ScaleHistory::default();
+    let mut carry_history = methods
+        .contains(&Method::HistCarry)
+        .then(CarryScaleHistory::default);
     for (path, result) in loaded {
         let file_name = path
             .file_name()
@@ -140,6 +143,9 @@ pub fn compare_directory_with_history_clears(
         if cleared_before {
             history.clear_for_setup(String::new());
             adaptive_history.clear_for_setup(String::new());
+            if let Some(history) = &mut carry_history {
+                history.clear();
+            }
         }
         let (record, input) = match result {
             Ok((trace, truth, recorded_center)) => {
@@ -158,6 +164,23 @@ pub fn compare_directory_with_history_clears(
                 }
                 let adaptive_prior = adaptive_history.prior(true, &prior_config);
                 let metadata = replay_method(&trace, Method::Accel5, &common_overrides, None);
+                let carry = carry_history.as_mut().map(|history| {
+                    if map_changed && !cleared_before {
+                        history.clear();
+                    }
+                    let report = CarryHistoryReport {
+                        prior: history.prior(true, &prior_config),
+                        carried: history.carried(),
+                    };
+                    history::update_carry(
+                        history,
+                        &trace,
+                        &file_name,
+                        &canonical,
+                        metadata.1.as_ref(),
+                    );
+                    report
+                });
                 let (update, failure) = history::update(
                     &mut history,
                     &trace,
@@ -190,6 +213,7 @@ pub fn compare_directory_with_history_clears(
                         map_changed,
                         map_check,
                     },
+                    carry,
                 };
                 compare_record(
                     file_name,
@@ -329,12 +353,10 @@ fn compare_record(
                 &trace,
                 *method,
                 common,
-                record.history.as_ref().map(|h| {
-                    if *method == Method::Hist {
-                        h.adaptive.prior
-                    } else {
-                        h.prior
-                    }
+                record.history.as_ref().and_then(|h| match method {
+                    Method::Hist => Some(h.adaptive.prior),
+                    Method::HistCarry => h.carry.map(|carry| carry.prior),
+                    _ => Some(h.prior),
                 }),
             )
             .0
@@ -390,7 +412,7 @@ fn method_config(
     let mut config = trace.config.clone();
     common(&mut config);
     method.configure(&mut config);
-    if method == Method::Hist
+    if matches!(method, Method::Hist | Method::HistCarry)
         && let Some(prior) = prior
     {
         config.fit.scale_prior_center = prior.center;
