@@ -263,6 +263,11 @@ mod tests {
         for (locale, expected) in [
             ("ja-JP", Language::Ja),
             ("en-GB", Language::En),
+            ("zh-CN", Language::ZhHans),
+            ("zh-SG", Language::ZhHans),
+            ("zh-TW", Language::ZhHant),
+            ("zh-HK", Language::ZhHant),
+            ("zh-MO", Language::ZhHant),
             ("fr-FR", Language::En),
         ] {
             assert_eq!(UiLanguage::Auto.resolve([locale], released), expected);

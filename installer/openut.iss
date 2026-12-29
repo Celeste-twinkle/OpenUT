@@ -45,10 +45,14 @@ WizardSmallImageFile={#SourcePath}\..\docs\design\ui\icons\setup-small-58.png,{#
 ; Add only released languages. List English first for fallback.
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesetraditional"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
 
 [Messages]
 english.SelectTasksLabel2=Select the additional tasks you would like Setup to perform while installing [name], then click Install.
 japanese.SelectTasksLabel2=[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。
+chinesesimplified.SelectTasksLabel2=选择您想要安装程序在安装 [name] 时执行的附加任务，然后点击“安装”。
+chinesetraditional.SelectTasksLabel2=請選擇安裝 [name] 時要執行的附加工作，然後按 「安裝」 繼續。
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -95,9 +99,29 @@ japanese.UnregisterFailed=SteamVR に残った OpenUT の登録を、次のペ�
 japanese.RestoreHubFailed=VIVE Hub の SteamVR ドライバーを、次のページの手順で有効に戻してください。
 japanese.CleanupUnknown=SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバーを、次のページの手順で確認してください。
 japanese.LaunchOpenUt=OpenUT を起動する
+chinesesimplified.PrepareOpenUtRunning=请退出 OpenUT，然后重试。
+chinesesimplified.PrepareSteamVrRunning=请退出 SteamVR，然后重试。
+chinesesimplified.UninstallOpenUtRunning=请退出 OpenUT，然后重新卸载。
+chinesesimplified.UninstallSteamVrRunning=请退出 SteamVR，然后重新卸载。
+chinesesimplified.UninstallUnknown=请退出 OpenUT 和 SteamVR，然后重新卸载。如果此消息反复出现，请查看以下页面。
+chinesesimplified.UnregisterFailed=请按照以下页面中的步骤，移除残留在 SteamVR 中的 OpenUT 注册。
+chinesesimplified.RestoreHubFailed=请按照以下页面中的步骤，重新启用 VIVE Hub 的 SteamVR 驱动程序。
+chinesesimplified.CleanupUnknown=请按照以下页面中的步骤，检查 SteamVR 中的 OpenUT 注册和 VIVE Hub 的 SteamVR 驱动程序。
+chinesesimplified.LaunchOpenUt=启动 OpenUT
+chinesetraditional.PrepareOpenUtRunning=請關閉 OpenUT，然後再試一次。
+chinesetraditional.PrepareSteamVrRunning=請關閉 SteamVR，然後再試一次。
+chinesetraditional.UninstallOpenUtRunning=請關閉 OpenUT，然後再次解除安裝。
+chinesetraditional.UninstallSteamVrRunning=請關閉 SteamVR，然後再次解除安裝。
+chinesetraditional.UninstallUnknown=請關閉 OpenUT 和 SteamVR，然後再次解除安裝。如果此訊息重複出現，請查看以下頁面。
+chinesetraditional.UnregisterFailed=請依照以下頁面的步驟，移除殘留在 SteamVR 中的 OpenUT 註冊。
+chinesetraditional.RestoreHubFailed=請依照以下頁面的步驟，重新啟用 VIVE Hub 的 SteamVR 驅動程式。
+chinesetraditional.CleanupUnknown=請依照以下頁面的步驟，檢查 SteamVR 中的 OpenUT 註冊和 VIVE Hub 的 SteamVR 驅動程式。
+chinesetraditional.LaunchOpenUt=啟動 OpenUT
 ; The guide directory comes from languages.toml, separately from translated text.
 english.UpdateGuideDir=docs/guide/en
 japanese.UpdateGuideDir=docs/guide
+chinesesimplified.UpdateGuideDir=docs/guide/zh-Hans
+chinesetraditional.UpdateGuideDir=docs/guide/zh-Hant
 
 [Code]
 var
@@ -232,6 +256,12 @@ end;
 
 function UpdateAndUninstallGuideUrl: String;
 begin
+  if (ActiveLanguage = 'chinesesimplified') or (ActiveLanguage = 'chinesetraditional') then
+  begin
+    Result := 'https://github.com/Celeste-twinkle/OpenUT/blob/feat/chinese/' +
+      CustomMessage('UpdateGuideDir') + '/update-and-uninstall.md';
+    exit;
+  end;
   Result := 'https://github.com/Rytaryu/OpenUT/blob/v{#AppVersion}/' +
     CustomMessage('UpdateGuideDir') + '/update-and-uninstall.md';
 end;

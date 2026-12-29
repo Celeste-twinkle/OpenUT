@@ -72,16 +72,23 @@ impl BuildInfo<'_> {
     }
 
     pub fn guide_url(self, language: Language) -> String {
-        let reference = self.guide_reference();
-        let guide = language.guide();
-        format!("https://github.com/Rytaryu/OpenUT/tree/{reference}/{guide}")
+        self.guide_path(language, "tree")
     }
 
-    /// Driver recovery procedures follow the same reference as the running build.
     pub fn driver_guide_url(self, language: Language) -> String {
-        let reference = self.guide_reference();
+        format!("{}/steamvr-driver.md", self.guide_path(language, "blob"))
+    }
+
+    fn guide_path(self, language: Language, view: &str) -> String {
         let guide = language.guide();
-        format!("https://github.com/Rytaryu/OpenUT/blob/{reference}/{guide}/steamvr-driver.md")
+        // The Chinese guides live only on the fork's localization branch.
+        if matches!(language, Language::ZhHans | Language::ZhHant) {
+            return format!(
+                "https://github.com/Celeste-twinkle/OpenUT/{view}/feat/chinese/{guide}"
+            );
+        }
+        let reference = self.guide_reference();
+        format!("https://github.com/Rytaryu/OpenUT/{view}/{reference}/{guide}")
     }
 
     fn guide_reference(self) -> String {
@@ -104,18 +111,21 @@ mod tests {
             kind: BuildKind::Release,
         };
         for language in Language::ALL {
-            let guide = if language == Language::Ja {
-                "docs/guide"
-            } else {
-                "docs/guide/en"
+            let (owner, reference, guide) = match language {
+                Language::ZhHans => ("Celeste-twinkle", "feat/chinese", "docs/guide/zh-Hans"),
+                Language::ZhHant => ("Celeste-twinkle", "feat/chinese", "docs/guide/zh-Hant"),
+                Language::Ja => ("Rytaryu", "v0.2.0", "docs/guide"),
+                _ => ("Rytaryu", "v0.2.0", "docs/guide/en"),
             };
             assert_eq!(
                 build.guide_url(language),
-                format!("https://github.com/Rytaryu/OpenUT/tree/v0.2.0/{guide}")
+                format!("https://github.com/{owner}/OpenUT/tree/{reference}/{guide}")
             );
             assert_eq!(
                 build.driver_guide_url(language),
-                format!("https://github.com/Rytaryu/OpenUT/blob/v0.2.0/{guide}/steamvr-driver.md")
+                format!(
+                    "https://github.com/{owner}/OpenUT/blob/{reference}/{guide}/steamvr-driver.md"
+                )
             );
             if language.released() {
                 let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(guide);
