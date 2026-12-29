@@ -2,6 +2,7 @@
 
 use openut::language::Language;
 use openut::text;
+use openut::voice::{VoiceClip, VoiceLine};
 
 use crate::ui::licenses::OpenError;
 
@@ -21,6 +22,7 @@ pub(crate) enum SettingRow {
     Startup,
     SteamVrNotification,
     DesktopNotification,
+    SetupVoiceGuide,
     EstimateMode,
     PowerFrequency,
     UpdateCheck,
@@ -92,6 +94,18 @@ pub(crate) fn version_text(info: openut::build_info::BuildInfo<'_>) -> String {
     info.settings_text()
 }
 
+/// The generated lookup supplies every line or none for each display language.
+pub(crate) fn setup_voice_switch(
+    integrated: bool,
+    setup_available: bool,
+    language: Language,
+    enabled: bool,
+    audio: impl FnOnce(Language, VoiceLine) -> Option<VoiceClip>,
+) -> Option<bool> {
+    (integrated && setup_available && audio(language, VoiceLine::Identify).is_some())
+        .then_some(enabled)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SettingsState {
     pub(crate) page: SettingsPage,
@@ -155,6 +169,41 @@ mod tests {
 
     const MISSING_LICENSE: OpenError = OpenError::Missing;
     const LICENSE_OPEN_FAILED: OpenError = OpenError::NotOpened;
+
+    #[test]
+    fn setup_voice_switch_follows_setup_availability_and_the_display_language() {
+        let audio = |language, line| {
+            assert_eq!(line, VoiceLine::Identify);
+            (language == Language::Ja).then_some(VoiceClip {
+                wav: &[],
+                duration_ms: 1_000,
+            })
+        };
+        for integrated in [false, true] {
+            for setup_available in [false, true] {
+                for saved in [true, false] {
+                    let switch = |language| {
+                        setup_voice_switch(integrated, setup_available, language, saved, audio)
+                    };
+                    let expected = (integrated && setup_available).then_some(saved);
+                    assert_eq!(switch(Language::Ja), expected);
+                    assert_eq!(switch(Language::En), None);
+                    assert_eq!(switch(Language::Ja), expected);
+                }
+            }
+        }
+        let script: toml::Value =
+            toml::from_str(include_str!("../../../docs/design/ui/voice/script.toml")).unwrap();
+        let ready = script["_voice"]["ready"].as_array().unwrap();
+        for language in Language::ALL {
+            let expected =
+                language.released() && ready.iter().any(|tag| tag.as_str() == Some(language.tag()));
+            assert_eq!(
+                setup_voice_switch(true, true, language, true, openut::voice::audio),
+                expected.then_some(true)
+            );
+        }
+    }
 
     #[test]
     fn frequency_row_requires_tracking_and_permission_in_each_build() {
@@ -223,8 +272,12 @@ mod tests {
     }
 
     #[test]
-    fn release_preference_save_failures_follow_the_same_rollback_feedback_contract() {
-        for row in [SettingRow::UpdateCheck, SettingRow::UpdateBeta] {
+    fn preference_save_failures_follow_the_same_rollback_feedback_contract() {
+        for row in [
+            SettingRow::SetupVoiceGuide,
+            SettingRow::UpdateCheck,
+            SettingRow::UpdateBeta,
+        ] {
             let mut state = SettingsState::default();
             state.save_result(row, false);
             assert_eq!(state.save_error, Some(row));

@@ -166,6 +166,7 @@ fn settings_probe_leaves_no_unpainted_rows_below_the_custom_strip_at_both_dpis()
                                     version: "synthetic",
                                     rows: &[],
                                     frequency: None,
+                                    voice_guide: None,
                                 },
                                 &mut settings,
                                 &mut notify,

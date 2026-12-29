@@ -10,6 +10,7 @@ use openut::paths::AppPaths;
 use openut::run::battery_notice::NotifyControl;
 use openut::run::estimate_io::EstimateControl;
 use openut::run::frequency::{FrequencySettings, FrequencySnapshot};
+use openut::run::setup_io::SetupVoiceControl;
 
 use super::{release::ReleaseDesktop, render};
 use crate::ui::release::{Busy, ReleaseState};
@@ -21,6 +22,7 @@ pub(super) struct SettingsWindow {
     config: Option<PathBuf>,
     notify: NotifyConfig,
     notify_control: NotifyControl,
+    setup_voice: SetupVoiceControl,
     autostart: AutostartSettings,
     frequency: FrequencySettings,
     estimate: EstimateControl,
@@ -38,6 +40,7 @@ impl SettingsWindow {
         frequency: FrequencySettings,
         estimate: EstimateControl,
         notify_control: NotifyControl,
+        setup_voice: SetupVoiceControl,
         launch: DesktopLaunch,
         features: openut_command::FeatureSet,
     ) -> Self {
@@ -65,6 +68,7 @@ impl SettingsWindow {
             config,
             notify: watch.notify,
             notify_control,
+            setup_voice,
             autostart: AutostartSettings::start(launch),
             frequency,
             estimate,
@@ -221,6 +225,13 @@ impl SettingsWindow {
                     hz: self.snapshot.rate.fps(),
                     pending: self.snapshot.pending,
                 }),
+                voice_guide: settings::setup_voice_switch(
+                    self.state.release.integrated,
+                    self.features.contains(openut_command::Operation::Setup),
+                    language,
+                    self.setup_voice.snapshot(),
+                    openut::voice::audio,
+                ),
             },
             &mut self.state,
             &mut selected_notify,
@@ -252,6 +263,15 @@ impl SettingsWindow {
             self.autostart.set(selected_autostart);
             self.state
                 .save_result(SettingRow::Startup, self.autostart.error().is_none());
+            ui.ctx().request_repaint();
+        }
+        if let Some(enabled) = response.voice_guide {
+            let result = self.setup_voice.select(self.config.as_deref(), enabled);
+            if let Err(error) = &result {
+                openut::watcher::log_ui_failure("音声案内の設定の保存", error.kind());
+            }
+            self.state
+                .save_result(SettingRow::SetupVoiceGuide, result.is_ok());
             ui.ctx().request_repaint();
         }
         if let Some(mode) = response.estimate_mode {
@@ -305,6 +325,7 @@ fn persist_notify(
             SettingRow::DesktopNotification => notify.desktop = enabled,
             SettingRow::Language
             | SettingRow::Startup
+            | SettingRow::SetupVoiceGuide
             | SettingRow::EstimateMode
             | SettingRow::PowerFrequency
             | SettingRow::UpdateCheck

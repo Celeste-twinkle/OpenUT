@@ -14,6 +14,7 @@ use openut_space::{Quat, SignedAxis};
 
 use super::{SetupVoice, VoiceCue};
 use crate::run::setup_cue::{SetupCue, SetupCues};
+use crate::run::setup_io::SetupVoiceControl;
 use crate::voice::VoiceLine;
 
 const HUB: &str = include_str!("../../../tests/fixtures/dongle/hub-setup-2026-12-05/host-pose.csv");
@@ -75,6 +76,7 @@ struct Replay {
     at_ms: u64,
     effects: SetupCues,
     voice: SetupVoice,
+    voice_control: SetupVoiceControl,
     effect_log: Vec<(u64, SetupCue)>,
     voice_log: Vec<(u64, VoiceCue)>,
 }
@@ -97,6 +99,7 @@ impl Replay {
             at_ms: 0,
             effects: SetupCues::default(),
             voice: SetupVoice::default(),
+            voice_control: SetupVoiceControl::new(true),
             effect_log: Vec::new(),
             voice_log: Vec::new(),
         };
@@ -141,7 +144,13 @@ impl Replay {
             self.effects.emit(at_ms, before, after, |cue| {
                 self.effect_log.push((at_ms, cue))
             });
-            if let Some(cue) = self.voice.update(at_ms, before, after, true, duration) {
+            if let Some(cue) = self.voice.update(
+                at_ms,
+                before,
+                after,
+                self.voice_control.snapshot(),
+                duration,
+            ) {
                 self.voice_log.push((at_ms, cue));
             }
             for output in outputs {
@@ -221,6 +230,41 @@ fn finished_area_effects() -> impl Iterator<Item = SetupCue> {
     std::iter::once(SetupCue::AreaStarted)
         .chain((1..=7).map(SetupCue::Mark))
         .chain(std::iter::once(SetupCue::AreaDone))
+}
+
+#[test]
+fn recorded_scan_respects_saved_voice_choices_and_keeps_all_effects() -> std::io::Result<()> {
+    let at_ms = 48_990;
+    let poses = read_poses(HUB);
+    let center = poses
+        .iter()
+        .find(|pose| pose.at_ms >= at_ms)
+        .unwrap()
+        .orientation;
+    let mut reference = Replay::centered(SetupConfig::default(), at_ms, center);
+    let mut changed = Replay::centered(SetupConfig::default(), at_ms, center);
+    let directory = crate::paths::TestDirectory::new()?;
+    let config = directory.0.join("config.toml");
+
+    let before = changed.voice_log.len();
+    changed.voice_control.select(Some(&config), false)?;
+    let next = |view: SetupView| view.area.is_some_and(|area| area.index == 1);
+    for replay in [&mut reference, &mut changed] {
+        replay.feed(at_ms + 1, SetupInput::Tick);
+        replay.play_csv_until(read_poses(HUB), next);
+        assert!(next(replay.view()));
+    }
+    assert_eq!(&changed.voice_log[before..], &[(at_ms + 1, VoiceCue::Hush)]);
+
+    let turned_on = changed.at_ms;
+    changed.voice_control.select(Some(&config), true)?;
+    for replay in [&mut reference, &mut changed] {
+        replay.play_csv_until(read_poses(HUB), |view| view.stage == Stage::Refining);
+        assert_eq!(replay.view().stage, Stage::Refining);
+    }
+    assert!(changed.requests().any(|(at, _, _)| at > turned_on));
+    assert_eq!(changed.effect_log, reference.effect_log);
+    Ok(())
 }
 
 #[test]

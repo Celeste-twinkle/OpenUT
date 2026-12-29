@@ -62,6 +62,7 @@ fn run_inner(
         session.frequency(),
         session.estimate(),
         session.notify(),
+        session.setup_voice(),
         desktop_launch,
         features,
     );

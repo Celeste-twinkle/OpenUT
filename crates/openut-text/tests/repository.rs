@@ -175,7 +175,10 @@ const SCREENS: &[(&str, &[&str])] = &[
     ("src/ui/desktop/render/settings.rs", &[]),
     ("src/ui/desktop/render/settings/release.rs", &[]),
     ("src/ui/desktop/render/unpair.rs", &[]),
-    ("src/ui/desktop/settings.rs", &["通知の設定の保存"]),
+    (
+        "src/ui/desktop/settings.rs",
+        &["音声案内の設定の保存", "通知の設定の保存"],
+    ),
     ("src/ui/desktop/setup.rs", &[]),
     (
         "src/ui/licenses.rs",

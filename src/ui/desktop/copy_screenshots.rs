@@ -144,12 +144,73 @@ fn capture_settings(
                 version: &version,
                 rows: &[],
                 frequency: None,
+                voice_guide: None,
             },
             state,
             &mut notify,
             &mut autostart,
         );
     })
+}
+
+#[test]
+fn minimum_settings_window_fits_the_voice_switch_and_save_error() {
+    use openut::text::{common, settings};
+    use view::settings::{SettingRow, SettingsState, general_rows};
+
+    if !layout_checks_enabled() {
+        return;
+    }
+    let language = Language::Ja;
+    let mut state = SettingsState::default();
+    state.release.integrated = true;
+    state.save_result(SettingRow::SetupVoiceGuide, false);
+    let (_, _, output) = capture_ui(|ui| {
+        render::settings(
+            ui,
+            render::settings::SettingsView {
+                language,
+                selected_language: openut::config::UiLanguage::Auto,
+                released_languages: openut::language::released(),
+                version: "0.1.0",
+                rows: general_rows(true, true, true),
+                frequency: None,
+                voice_guide: Some(false),
+            },
+            &mut state,
+            &mut openut::config::NotifyConfig::default(),
+            &mut false,
+        );
+    });
+    let label = assert_visible_text(&output, settings::setup_voice_guide(language));
+    let error = assert_visible_text(&output, common::save_failed(language));
+    let (status_text, toggle) = (
+        output.shapes.iter().find_map(|item| match &item.shape {
+            Shape::Text(text) if text.galley.text() == settings::off(language) => {
+                let bounds = Rect::from_min_size(text.pos, text.galley.size());
+                ((bounds.center().y - label.center().y).abs() < 1.0).then(|| {
+                    assert!(item.clip_rect.contains_rect(bounds));
+                    bounds
+                })
+            }
+            _ => None,
+        }),
+        output.shapes.iter().find_map(|item| match &item.shape {
+            Shape::Rect(rect)
+                if rect.rect.size() == vec2(40.0, 20.0)
+                    && (rect.rect.center().y - label.center().y).abs() < 1.0 =>
+            {
+                assert!(item.clip_rect.contains_rect(rect.rect));
+                Some(rect.rect)
+            }
+            _ => None,
+        }),
+    );
+    let status_text = status_text.expect("visible off label at the voice switch");
+    let toggle = toggle.expect("visible voice switch");
+    assert!(label.right() + 24.0 <= status_text.left());
+    assert!((toggle.left() - status_text.right() - 12.0).abs() < 1.0);
+    assert!(label.bottom() < error.top());
 }
 
 fn capture_ui(mut draw: impl FnMut(&mut egui::Ui)) -> (egui::Context, Capture, egui::FullOutput) {
