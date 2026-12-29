@@ -256,7 +256,10 @@ fn keep_judges_the_settled_read_of_a_surviving_trial_as_if_no_trial_were_active(
             Phase::Collecting => "space_change=connection_settled:keep",
             Phase::Saving => "space_change=none",
         };
-        assert!(comparison.ends_with(expected), "{comparison}");
+        let (existing, _) = comparison
+            .split_once(" keep_hand_horizontal_mm=")
+            .expect("the new diagnostic fields follow the existing comparison");
+        assert!(existing.ends_with(expected), "{comparison}");
     }
 }
 

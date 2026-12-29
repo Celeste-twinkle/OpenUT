@@ -15,6 +15,7 @@ struct BackendScript {
     pending: VecDeque<SteamVrEvent>,
     read_clock: Option<Rc<Cell<Instant>>>,
     worn: Option<bool>,
+    space: Option<SpaceFingerprint>,
 }
 
 impl Backend for BackendScript {
@@ -43,14 +44,16 @@ impl Backend for BackendScript {
         self.devices.clone()
     }
     fn fingerprint(&mut self) -> Option<SpaceFingerprint> {
-        SpaceFingerprint::new(
-            8_888_888_888,
-            Pose {
-                position: Vec3::new(1.234567, -7.654321, 0.0),
-                rotation: openut_space::Quat::IDENTITY,
-            },
-            None,
-        )
+        self.space.or_else(|| {
+            SpaceFingerprint::new(
+                8_888_888_888,
+                Pose {
+                    position: Vec3::new(1.234567, -7.654321, 0.0),
+                    rotation: openut_space::Quat::IDENTITY,
+                },
+                None,
+            )
+        })
     }
     fn overlay(&mut self, _command: OverlayCommand) -> OverlayResult {
         Ok(None)
@@ -104,6 +107,70 @@ fn disabled_recording_adds_neither_pose_reads_nor_device_queries() {
     }
     assert_eq!(worker.backend.reads, 0);
     assert_eq!(worker.backend.discoveries, 0);
+}
+
+#[test]
+fn space_step_replay_groups_events_without_changing_native_reads_and_drops_on_quit() {
+    for recording in [false, true] {
+        let origin = Instant::now();
+        let backend = BackendScript {
+            devices: vec![device(0, TrackedDeviceClass::Hmd)],
+            poses: vec![pose(0)],
+            ..BackendScript::default()
+        };
+        let mut worker = Worker::new(backend, origin, origin);
+        let control = Arc::new(Control::default());
+        let (_, reference_rx) = mpsc::sync_channel(1);
+        let client = reference_client(Arc::clone(&control), reference_rx);
+        let (producer, _rows) = ClientProducer::test_channel(1024);
+        worker.motion = recording.then_some(producer);
+        let outbox = outbox();
+        for frame in 0..=660 {
+            let now = origin + RECORD_INTERVAL * frame;
+            if [30, 180, 210, 360, 510].contains(&frame) {
+                worker.backend.space = SpaceFingerprint::new(
+                    8_888_888_889,
+                    Pose {
+                        position: Vec3::new(2.0, -7.654321, 0.0),
+                        rotation: openut_space::Quat::IDENTITY,
+                    },
+                    None,
+                );
+                worker
+                    .backend
+                    .pending
+                    .push_back(SteamVrEvent::SpaceChangedBy(
+                        SpaceChangeCause::StandingZeroPoseReset,
+                    ));
+            } else if frame == 540 {
+                worker.backend.pending.push_back(SteamVrEvent::Quit);
+            }
+            worker.poll(now, || now, &control, &outbox);
+        }
+        let lines = client
+            .take_space_steps()
+            .into_iter()
+            .map(|line| line.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(lines[0].contains("events=1"));
+        assert!(lines[1].contains("events=2"));
+        assert!(lines[2].contains("events=1"));
+        assert!(!client.state().connected);
+        assert!(client.take_space_steps().is_empty());
+        if recording {
+            assert!(lines[0].contains("hmd=unclear"), "{lines:?}");
+            assert!(lines[1].contains("hmd=raw_still"), "{lines:?}");
+            assert_eq!(worker.backend.reads, 540);
+        } else {
+            assert!(
+                lines.iter().all(|line| line.contains("hmd=no_hmd")),
+                "{lines:?}"
+            );
+            assert_eq!(worker.backend.reads, 0);
+            assert_eq!(worker.backend.discoveries, 0);
+        }
+    }
 }
 
 fn reference_client(control: Arc<Control>, references: Receiver<ReferenceEnvelope>) -> Client {
