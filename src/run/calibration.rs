@@ -386,6 +386,7 @@ impl CalibrationRuntime {
             ) {
                 pipeline.mark_motion_space_change();
             }
+            log_space_steps(client, log);
             let epoch = self.connection_epoch;
             if let Some(devices) =
                 super::calibration_poll::devices(state.connected, self.board.is_some(), || {
@@ -663,6 +664,7 @@ impl CalibrationRuntime {
                 log,
                 |record| write_record(self.path.as_deref(), record, self.origin),
             );
+            log_space_steps(client, log);
         }
         self.flow.set_overlay_visible(false);
         if let Some(result) = self.flow.poll_save(now, self.path.is_some(), |record| {
@@ -1025,6 +1027,12 @@ fn log_space_change(flow: &mut CalibrationFlow, log: &mut AppLog) -> bool {
         true
     } else {
         false
+    }
+}
+
+fn log_space_steps(client: &Client, log: &mut AppLog) {
+    for step in client.take_space_steps() {
+        log.write(format_args!("{step}"));
     }
 }
 

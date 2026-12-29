@@ -131,6 +131,18 @@ impl fmt::Display for CalibrationComparisonDiagnostic {
         match space_change {
             Some((cause, action)) => write!(f, "{cause}:{action}"),
             None => f.write_str("none"),
+        }?;
+        write!(
+            f,
+            " keep_hand_horizontal_mm={:.3} keep_hand_vertical_mm={:.3} follow_hand_horizontal_mm={:.3} follow_hand_vertical_mm={:.3} scale_change_pct=",
+            comparison.keep_hand.horizontal_m * 1_000.0,
+            comparison.keep_hand.vertical_m * 1_000.0,
+            comparison.follow_hand.horizontal_m * 1_000.0,
+            comparison.follow_hand.vertical_m * 1_000.0,
+        )?;
+        match comparison.scale_change_pct {
+            Some(percent) => write!(f, "{percent:.3}"),
+            None => f.write_str("unavailable"),
         }
     }
 }
@@ -798,6 +810,21 @@ mod tests {
         assert!(comparison.keep.hand_m < 1e-12 && comparison.keep.below_hand_m < 1e-12);
         assert!((comparison.follow.hand_m - 0.15).abs() < 1e-12);
         let line = diagnostic.to_string();
+        let (existing, appended) = line.split_at(line.find(" keep_hand_horizontal_mm=").unwrap());
+        assert!(existing.ends_with("conclusion=case_a policy=keep space_change=connection:keep"));
+        assert_eq!(
+            appended
+                .split_ascii_whitespace()
+                .map(|field| field.split('=').next().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "keep_hand_horizontal_mm",
+                "keep_hand_vertical_mm",
+                "follow_hand_horizontal_mm",
+                "follow_hand_vertical_mm",
+                "scale_change_pct"
+            ]
+        );
         for field in [
             "universe_same=",
             "previous_age_s=100",

@@ -107,6 +107,14 @@ impl OriginDelta {
         }
     }
 
+    pub(crate) fn rotation_degrees(self) -> f64 {
+        rotation_angle(self.rotation).to_degrees()
+    }
+
+    pub(crate) fn rotation_residual_degrees(self, observed: Quat) -> f64 {
+        rotation_angle(self.rotation * observed.conjugate()).to_degrees()
+    }
+
     /// Drops only a permitted small tilt and preserves the calibration's scale.
     pub fn follow(self, calibration: Calibration) -> Option<Calibration> {
         if !self.universe_same
@@ -129,6 +137,21 @@ impl OriginDelta {
 pub struct PositionErrors {
     pub hand_m: f64,
     pub below_hand_m: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandPositionError {
+    pub horizontal_m: f64,
+    pub vertical_m: f64,
+}
+
+impl From<Vec3> for HandPositionError {
+    fn from(error: Vec3) -> Self {
+        Self {
+            horizontal_m: error.x.hypot(error.z),
+            vertical_m: error.y,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -168,11 +191,16 @@ pub struct CalibrationComparison {
     pub inverse_reading: PositionErrors,
     pub keep_yaw_deg: f64,
     pub follow_yaw_deg: Option<f64>,
+    pub keep_hand: HandPositionError,
+    pub follow_hand: HandPositionError,
+    pub scale_change_pct: Option<f64>,
 }
 
 impl CalibrationComparison {
     /// A diagnostic classification, never a policy selection for the application.
     pub fn conclusion(self) -> ComparisonConclusion {
+        let limit = (self.prediction_separation.hand_m * 0.1).clamp(DISCRIMINATION_M, 0.1);
+        let fits = |error, alternative: f64| error <= limit && error <= alternative * 0.5;
         if self.prediction_separation.hand_m < DISCRIMINATION_M {
             ComparisonConclusion::Indistinguishable
         } else if fits(self.keep.hand_m, self.follow.hand_m) {
@@ -267,15 +295,23 @@ pub fn compare_calibrations(
     let mut keep = [0.0; 2];
     let mut follow = [0.0; 2];
     let mut inverse = [0.0; 2];
+    let mut keep_hand = Vec3::ZERO;
+    let mut follow_hand = Vec3::ZERO;
     for (index, position) in points.into_iter().enumerate() {
         let old_point = apply_position(old, position);
         let new_point = apply_position(new, position);
         let followed = delta.apply_position(old_point);
         let inverse_reading = inverse_rotation.rotate(old_point) + inverse_translation;
         separation[index] = (followed - old_point).norm();
-        keep[index] = (new_point - old_point).norm();
-        follow[index] = (new_point - followed).norm();
+        let keep_error = new_point - old_point;
+        let follow_error = new_point - followed;
+        keep[index] = keep_error.norm();
+        follow[index] = follow_error.norm();
         inverse[index] = (new_point - inverse_reading).norm();
+        if index == 0 {
+            keep_hand = keep_error;
+            follow_hand = follow_error;
+        }
     }
     if !separation
         .into_iter()
@@ -286,6 +322,7 @@ pub fn compare_calibrations(
     {
         return None;
     }
+    let scale_change_pct = (new.scale / old.scale - 1.0) * 100.0;
     Some(CalibrationComparison {
         origin: delta.difference(),
         prediction_separation: errors(separation),
@@ -294,11 +331,10 @@ pub fn compare_calibrations(
         inverse_reading: errors(inverse),
         keep_yaw_deg,
         follow_yaw_deg,
+        keep_hand: keep_hand.into(),
+        follow_hand: follow_hand.into(),
+        scale_change_pct: scale_change_pct.is_finite().then_some(scale_change_pct),
     })
-}
-
-fn fits(error: f64, alternative: f64) -> bool {
-    error <= DISCRIMINATION_M && error <= alternative * 0.5
 }
 
 fn errors([hand_m, below_hand_m]: [f64; 2]) -> PositionErrors {
@@ -319,7 +355,7 @@ fn valid_calibration(calibration: Calibration) -> bool {
         && finite_vector(calibration.translation)
 }
 
-fn valid_pose(mut pose: Pose) -> Option<Pose> {
+pub(crate) fn valid_pose(mut pose: Pose) -> Option<Pose> {
     if !finite_vector(pose.position) {
         return None;
     }
@@ -333,7 +369,7 @@ fn finite_vector(vector: Vec3) -> bool {
         .all(f64::is_finite)
 }
 
-fn vertical_twist(rotation: Quat) -> Option<f64> {
+pub(crate) fn vertical_twist(rotation: Quat) -> Option<f64> {
     if rotation.w == 0.0 && rotation.y == 0.0 {
         None
     } else {
@@ -341,13 +377,13 @@ fn vertical_twist(rotation: Quat) -> Option<f64> {
     }
 }
 
-fn rotation_angle(rotation: Quat) -> f64 {
+pub(crate) fn rotation_angle(rotation: Quat) -> f64 {
     2.0 * Vec3::new(rotation.x, rotation.y, rotation.z)
         .norm()
         .atan2(rotation.w.abs())
 }
 
-fn wrap_angle(radians: f64) -> f64 {
+pub(crate) fn wrap_angle(radians: f64) -> f64 {
     (radians + PI).rem_euclid(TAU) - PI
 }
 
@@ -726,6 +762,68 @@ mod tests {
             inverse.inverse_reading.hand_m < 1e-12 && inverse.inverse_reading.below_hand_m < 1e-12
         );
         assert!(inverse.follow.hand_m > 0.03);
+    }
+
+    #[test]
+    fn comparison_components_recombine_and_show_signed_vertical_and_scale_deltas() {
+        let previous = origin(11, Vec3::ZERO, Quat::IDENTITY);
+        let current = origin(11, Vec3::new(0.25, 0.08, -0.15), Quat::IDENTITY);
+        let new = Calibration::new(0.0, Vec3::new(0.25, 0.0, -0.15), 1.025);
+        let report =
+            compare_calibrations(Calibration::IDENTITY, new, &previous, &current, Vec3::ZERO)
+                .unwrap();
+        for (split, full) in [
+            (report.keep_hand, report.keep),
+            (report.follow_hand, report.follow),
+        ] {
+            assert!(
+                (split.horizontal_m.powi(2) + split.vertical_m.powi(2) - full.hand_m.powi(2)).abs()
+                    < 1e-12
+            );
+        }
+        assert!(report.follow_hand.horizontal_m < 1e-12);
+        assert!((report.follow_hand.vertical_m + 0.08).abs() < 1e-12);
+        assert!((report.scale_change_pct.unwrap() - 2.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn comparison_limit_accepts_large_changes_but_preserves_the_previous_boundary() {
+        let previous = origin(11, Vec3::ZERO, Quat::IDENTITY);
+        let baseline = compare_calibrations(
+            Calibration::IDENTITY,
+            Calibration::IDENTITY,
+            &previous,
+            &previous,
+            Vec3::ZERO,
+        )
+        .unwrap();
+        for (separation, keep, follow, expected) in [
+            (0.0486, 0.0052, 0.0454, ComparisonConclusion::Keep),
+            (0.1497, 0.0079, 0.1567, ComparisonConclusion::Keep),
+            (0.0526, 0.0090, 0.0574, ComparisonConclusion::Keep),
+            (0.1008, 0.0065, 0.0984, ComparisonConclusion::Keep),
+            (0.0837, 0.0078, 0.0779, ComparisonConclusion::Keep),
+            (0.5000, 0.4878, 0.0352, ComparisonConclusion::Follow),
+            (0.1900, 0.0757, 0.1179, ComparisonConclusion::Neither),
+            (0.2999, 0.2700, 0.0300, ComparisonConclusion::Follow),
+            (0.3000, 0.2700, 0.0301, ComparisonConclusion::Neither),
+            (0.5000, 0.4800, 0.0450, ComparisonConclusion::Follow),
+            (0.5000, 0.4800, 0.0550, ComparisonConclusion::Neither),
+            (2.0000, 1.9000, 0.1000, ComparisonConclusion::Follow),
+            (2.0000, 1.8999, 0.1001, ComparisonConclusion::Neither),
+            (0.3000, 0.0400, 0.0300, ComparisonConclusion::Neither),
+        ] {
+            let mut report = baseline;
+            report.prediction_separation.hand_m = separation;
+            report.keep.hand_m = keep;
+            report.follow.hand_m = follow;
+            report.inverse_reading.hand_m = 2.0;
+            assert_eq!(
+                report.conclusion(),
+                expected,
+                "{separation}, {keep}, {follow}"
+            );
+        }
     }
 
     #[test]
