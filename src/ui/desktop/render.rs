@@ -793,7 +793,11 @@ fn tracker_row(
     let name_top = row.center().y - (22.0 + serial.size().y) / 2.0;
     let left = row.left() + 59.0;
     let x = if entry.host {
-        label(p, pos2(left, name_top + 11.0), "★", 14.0, false, name_ink);
+        if language == Language::Ja {
+            label(p, pos2(left, name_top + 11.0), "★", 14.0, false, name_ink);
+        } else {
+            draw_host_star(p, pos2(left + 7.0, name_top + 11.0), name_ink);
+        }
         left + 18.0
     } else {
         left
@@ -1076,6 +1080,21 @@ pub(in crate::ui) fn mark(p: &Painter, center: Pos2, size: f32, kind: &DeviceTon
 
 fn draw_tracker(p: &Painter, origin: Pos2, fill: Color32, detail: Color32) {
     draw_tracker_scaled(p, origin, fill, detail, 1.0);
+}
+
+pub(in crate::ui) fn draw_host_star(painter: &Painter, center: Pos2, color: Color32) {
+    // The selected UI font may not have ★. Draw the concave symbol as a triangle fan.
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, color);
+    for index in 0..10 {
+        let angle = index as f32 * std::f32::consts::TAU / 10.0 - std::f32::consts::FRAC_PI_2;
+        let radius = if index % 2 == 0 { 7.0 } else { 3.0 };
+        mesh.colored_vertex(center + Vec2::angled(angle) * radius, color);
+    }
+    for index in 0..10 {
+        mesh.add_triangle(0, index + 1, (index + 1) % 10 + 1);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 pub(in crate::ui) fn draw_tracker_scaled(

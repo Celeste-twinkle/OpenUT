@@ -11,7 +11,7 @@ guide = "docs/guide"
 installer = "japanese"
 
 [en]
-released = false
+released = true
 name = "English"
 guide = "docs/guide/en"
 installer = "english"

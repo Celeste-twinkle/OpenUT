@@ -9,8 +9,12 @@ use openut::text::{common, main_window, settings};
 use openut::update::ReleaseNotes;
 
 #[cfg(any(windows, test))]
-pub(crate) const ISSUE_URL: &str =
-    "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report.yml";
+pub(crate) const fn report_issue_url(language: Language) -> &'static str {
+    match language {
+        Language::Ja => "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report.yml",
+        _ => "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report_en.yml",
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Tone {
@@ -883,11 +887,24 @@ mod tests {
     }
 
     #[test]
-    fn report_url_opens_the_bug_report_template() {
+    fn report_url_uses_japanese_only_for_the_japanese_display_language() {
         assert_eq!(
-            ISSUE_URL,
+            report_issue_url(Language::Ja),
             "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report.yml"
         );
+        for language in [
+            Language::En,
+            Language::ZhHans,
+            Language::ZhHant,
+            Language::Ko,
+        ] {
+            assert_eq!(
+                report_issue_url(language),
+                "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report_en.yml",
+                "{}",
+                language.tag()
+            );
+        }
     }
 
     fn latest() -> AvailableRelease {

@@ -258,6 +258,18 @@ mod tests {
     }
 
     #[test]
+    fn released_catalog_keeps_japanese_and_uses_english_for_unsupported_system_languages() {
+        let released = crate::language::released();
+        for (locale, expected) in [
+            ("ja-JP", Language::Ja),
+            ("en-GB", Language::En),
+            ("fr-FR", Language::En),
+        ] {
+            assert_eq!(UiLanguage::Auto.resolve([locale], released), expected);
+        }
+    }
+
+    #[test]
     fn never_substitutes_the_other_chinese_script() {
         assert_eq!(
             UiLanguage::Auto.resolve(

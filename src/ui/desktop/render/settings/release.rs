@@ -483,7 +483,7 @@ pub(super) fn report(
         false,
     ) {
         ui.ctx()
-            .open_url(egui::OpenUrl::new_tab(release::ISSUE_URL));
+            .open_url(egui::OpenUrl::new_tab(release::report_issue_url(language)));
     }
     result
 }

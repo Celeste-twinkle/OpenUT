@@ -338,7 +338,7 @@ fn test_module_visibility_does_not_hide_the_production_texts() {
 }
 
 #[test]
-fn five_languages_keep_their_declared_order_and_only_japanese_is_released() {
+fn five_languages_keep_their_declared_order() {
     let catalog = Catalog::read(&root().join(TEXT_DIR)).unwrap();
     assert_eq!(
         catalog
@@ -354,7 +354,7 @@ fn five_languages_keep_their_declared_order_and_only_japanese_is_released() {
             .iter()
             .map(|language| language.released)
             .collect::<Vec<_>>(),
-        [true, false, false, false, false]
+        [true, true, false, false, false]
     );
     let hant = catalog
         .languages

@@ -42,10 +42,12 @@ SetupIconFile={#SourcePath}\..\docs\design\ui\icons\openut.ico
 WizardSmallImageFile={#SourcePath}\..\docs\design\ui\icons\setup-small-58.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-77.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-97.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-116.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-124.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-143.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-159.png
 
 [Languages]
-; Add only released languages. When English is released, list it first for fallback.
+; Add only released languages. List English first for fallback.
+Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Messages]
+english.SelectTasksLabel2=Select the additional tasks you would like Setup to perform while installing [name], then click Install.
 japanese.SelectTasksLabel2=[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。
 
 [Tasks]
@@ -75,6 +77,15 @@ Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchOpenU
 Filename: "{app}\OpenUT.exe"; Parameters: "{code:UpdatedArguments}"; WorkingDir: "{app}"; Flags: nowait; Check: HasUpdateMarker
 
 [CustomMessages]
+english.PrepareOpenUtRunning=Please close OpenUT, then try again.
+english.PrepareSteamVrRunning=Please close SteamVR, then try again.
+english.UninstallOpenUtRunning=Please close OpenUT, then try uninstalling again.
+english.UninstallSteamVrRunning=Please close SteamVR, then try uninstalling again.
+english.UninstallUnknown=Please close OpenUT and SteamVR, then try uninstalling again. If this message keeps appearing, see the page below.
+english.UnregisterFailed=Please follow the steps on the page below to remove the OpenUT registration left in SteamVR.
+english.RestoreHubFailed=Please follow the steps on the page below to turn the VIVE Hub driver for SteamVR back on.
+english.CleanupUnknown=Please follow the steps on the page below to check the OpenUT registration in SteamVR and the VIVE Hub driver for SteamVR.
+english.LaunchOpenUt=Launch OpenUT
 japanese.PrepareOpenUtRunning=OpenUT を終了してから、やり直してください。
 japanese.PrepareSteamVrRunning=SteamVR を終了してから、やり直してください。
 japanese.UninstallOpenUtRunning=OpenUT を終了してから、もう一度アンインストールしてください。
@@ -85,6 +96,7 @@ japanese.RestoreHubFailed=VIVE Hub の SteamVR ドライバーを、次のペー
 japanese.CleanupUnknown=SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバーを、次のページの手順で確認してください。
 japanese.LaunchOpenUt=OpenUT を起動する
 ; The guide directory comes from languages.toml, separately from translated text.
+english.UpdateGuideDir=docs/guide/en
 japanese.UpdateGuideDir=docs/guide
 
 [Code]
