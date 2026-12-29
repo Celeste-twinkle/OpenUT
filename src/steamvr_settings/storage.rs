@@ -1,6 +1,6 @@
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -309,7 +309,7 @@ impl HubDriver {
             } else {
                 "保存に失敗"
             };
-            replace(&record_path, &encoded)
+            save_recovery_file(&record_path, &encoded, replace)
                 .map_err(|error| HubDriverError::RestoreRecord(error.kind()))?;
             audit.record = if unreadable {
                 "読めない記録を書き直しました"
@@ -469,7 +469,7 @@ impl HubDriver {
             .map(|index| folder.join(format!("{prefix}{index:04}")))
             .find(|path| !path.exists())
             .ok_or_else(|| io::Error::other("SteamVR backup names exhausted"))?;
-        replace(&path, bytes)?;
+        save_recovery_file(&path, bytes, replace)?;
 
         let mut backups = Vec::new();
         for entry in fs::read_dir(folder)? {
@@ -485,6 +485,29 @@ impl HubDriver {
             fs::remove_file(backup)?;
         }
         Ok(())
+    }
+}
+
+/// Some Windows profiles reject a rename even between siblings. Only the
+/// backup and restore record may fall back to an exclusive new file. The
+/// driver lock is held and SteamVR settings have not yet been replaced.
+fn save_recovery_file(
+    path: &Path,
+    bytes: &[u8],
+    replace: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    match replace(path, bytes) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            // Never truncate an earlier record or copy over live settings.
+            let mut file = File::create_new(path)?;
+            let result = file.write_all(bytes).and_then(|()| file.sync_all());
+            drop(file);
+            if result.is_err() {
+                let _ = fs::remove_file(path);
+            }
+            result
+        }
+        result => result,
     }
 }
 

@@ -312,6 +312,68 @@ fn exhausted_backup_suffixes_do_not_wrap_or_overwrite_existing_files() -> io::Re
 }
 
 #[test]
+fn cross_device_recovery_writes_preserve_the_original_and_support_uninstall() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let driver = HubDriver::new(&root.0, &root.0.join("OpenUT.exe"));
+    fs::create_dir_all(driver.registry.parent().unwrap())?;
+    fs::write(&driver.registry, json!({"config": [&root.0]}).to_string())?;
+    let path = root.0.join(SETTINGS_FILE);
+    let before = br#"{"other":7,"driver_vive_ultimate_tracker":{"keep":1}}"#;
+    fs::write(&path, before)?;
+    let mut attempts = 0;
+    driver
+        .toggle_using(
+            HubToggle::Off,
+            || Ok(false),
+            |target, _| {
+                assert!(target.starts_with(&driver.data));
+                assert_eq!(fs::read(&path)?, before);
+                fs::create_dir_all(target.parent().unwrap())?;
+                attempts += 1;
+                Err(io::ErrorKind::CrossesDevices.into())
+            },
+            stage_file,
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(attempts, 2);
+    let backup = fs::read_dir(driver.data.join(BACKUP_DIRECTORY))?
+        .next()
+        .unwrap()?
+        .path();
+    assert_eq!(fs::read(backup)?, before);
+    let off: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(off["driver_vive_ultimate_tracker"]["enable"], false);
+    assert_eq!(driver.restore_recorded(|| Ok(false), |_| {}), Ok(true));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(path)?)?,
+        serde_json::from_slice::<Value>(before)?
+    );
+    assert!(!driver.data.join(RECORD_FILE).exists());
+    Ok(())
+}
+
+#[test]
+fn recovery_fallback_never_overwrites_or_masks_other_io_errors() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let file = root.0.join(RECORD_FILE);
+    let error = save_recovery_file(&file, b"new", &mut |_, _| {
+        Err(io::ErrorKind::PermissionDenied.into())
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!file.exists());
+    fs::write(&file, b"original")?;
+    let error = save_recovery_file(&file, b"new", &mut |_, _| {
+        Err(io::ErrorKind::CrossesDevices.into())
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(file)?, b"original");
+    Ok(())
+}
+
+#[test]
 fn failed_record_and_settings_writes_keep_the_original_settings() -> io::Result<()> {
     let root = TestDirectory::new()?;
     let driver = HubDriver::new(&root.0, &root.0.join("openut.exe"));
