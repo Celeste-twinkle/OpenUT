@@ -1149,6 +1149,7 @@ impl Client {
         (*state, observations)
     }
 
+    #[cfg(any(windows, test))]
     pub(crate) fn take_space_steps(&self) -> VecDeque<SpaceStepDiagnostic> {
         std::mem::take(
             &mut *self
