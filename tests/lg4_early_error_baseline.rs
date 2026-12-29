@@ -123,6 +123,16 @@ fn japanese_message_box_bytes_match_the_pre_localization_functions() {
     )
     .read_to_end(&mut expected)
     .unwrap();
+    // The captured Japanese messages include the package version. Keep the
+    // original capture and substitute only that version in the expected title.
+    let expected = String::from_utf8(expected).unwrap().replace(
+        "OpenUT 0.2.0を起動できませんでした",
+        concat!(
+            "OpenUT ",
+            env!("CARGO_PKG_VERSION"),
+            "を起動できませんでした"
+        ),
+    );
     let actual = serde_json::to_vec_pretty(&old_outputs()).unwrap();
-    assert_eq!(actual.as_slice(), expected.as_slice());
+    assert_eq!(actual.as_slice(), expected.as_bytes());
 }
