@@ -256,6 +256,33 @@ test('the current changelog produces release-level headings without claiming new
   assert.ok(!notes.includes('確かめた組み合わせ'));
 });
 
+test('v0.2.1 notes keep the Japanese prefix and append the English steps and marked changes', () => {
+  const next = '0.2.1';
+  const source = path => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+  const base = { ...inputs(), tag: `v${next}`, version: next, changelog: source('CHANGELOG.md') };
+  const englishChangelog = source('docs/guide/en/CHANGELOG.md');
+  const render = (candidate, template = notesTemplate) => releaseNotes(candidate, template,
+    output.replace(version, next), checksum.replace(version, next));
+  for (const through of [null, '0.1.1']) {
+    const japanese = render({ ...checkedPlan(base), manual_update_through: through });
+    const notes = render({ ...checkedPlan({ ...base, englishChangelog }), manual_update_through: through });
+    assert.ok(notes.startsWith(japanese + '\n'));
+    const english = notes.slice(japanese.length + 1);
+    assert.ok(english.startsWith(through === null ? '## How to update\n' : `If you're using OpenUT ${through} or earlier,`));
+    assert.equal(english.includes("you can't update from the app"), through !== null);
+    assert.match(english, /## How to update\n[\s\S]*?"About"[\s\S]*?"Update and restart"/);
+    assert.match(english, /## How to install\n[\s\S]*?OpenUT-0\.2\.1-windows-x64-setup\.exe/);
+    assert.ok(english.includes('/blob/v0.2.1/docs/guide/en/getting-started.md'));
+    assert.equal(english.match(/<!-- openut:changes en -->\n([\s\S]+?)\n<!-- openut:changes end -->/)?.[1],
+      changelogSection(englishChangelog, next).split('\n').slice(1).join('\n').trim().replace(/^### /gm, '## '));
+    assert.doesNotMatch(notes, /\{(?:version|changelog_en|manual_update_through)\}|openut:notes en/);
+  }
+  assert.throws(() => checkedPlan({ ...base, englishChangelog: '## 0.2.0\nOld.' }), /one heading/);
+  assert.throws(() => render(checkedPlan({ ...base, englishChangelog: `## ${next}\n\n` })), /is empty/);
+  assert.throws(() => render(checkedPlan({ ...base, englishChangelog }), notesTemplate.split('<!-- openut:notes en -->')[0]),
+    /English release notes template is missing/);
+});
+
 test('release drafts use tag titles without creating tags or publishing and keep the version release channel', () => {
   const beta = draftArguments({ ...plan(), prerelease: false }, 'notes.md');
   assert.deepEqual(beta, ['release', 'create', `v${version}`, '--draft', '--verify-tag',
