@@ -10,6 +10,7 @@ mod linalg;
 mod math;
 mod origin;
 pub mod origin_change;
+pub mod space_step;
 mod transform;
 
 pub use axis::{AxisGroup, AxisMap, BodyRotation, Handedness, ParseAxisError, SignedAxis};

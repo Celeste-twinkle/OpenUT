@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use openut_bridge::MAX_DEVICES;
 use openut_space::calib::TimedSample;
 use openut_space::fingerprint::{SpaceChangeCause, SpaceFingerprint};
+use openut_space::space_step::{SpaceStepDiagnostic, SpaceSteps};
 use openut_space::{Pose, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -720,6 +721,7 @@ struct Control {
     motion: Mutex<CalibrationMotion>,
     state: Mutex<ClientState>,
     space_observations: Mutex<VecDeque<SpaceObservation>>,
+    space_steps: Mutex<VecDeque<SpaceStepDiagnostic>>,
     controller_devices: Mutex<Vec<ControllerDevice>>,
     dashboard_uploads: Mutex<DashboardUploads>,
     #[cfg(any(windows, test))]
@@ -741,6 +743,15 @@ impl Control {
             observations.pop_front();
         }
         observations.push_back(observation);
+    }
+
+    fn record_space_step(&self, step: SpaceStepDiagnostic) {
+        // Diagnostic traffic cannot evict a calibration or input event.
+        let mut steps = self.space_steps.lock().expect("SteamVR space step lock");
+        if steps.len() == SPACE_OBSERVATION_CAPACITY {
+            steps.pop_front();
+        }
+        steps.push_back(step);
     }
 
     fn set_calibration(&self, enabled: bool) {
@@ -1138,6 +1149,16 @@ impl Client {
         (*state, observations)
     }
 
+    pub(crate) fn take_space_steps(&self) -> VecDeque<SpaceStepDiagnostic> {
+        std::mem::take(
+            &mut *self
+                .control
+                .space_steps
+                .lock()
+                .expect("SteamVR space step lock"),
+        )
+    }
+
     /// Drains completed uploads for the attempt, rejecting any later stale replies.
     /// Call after the dashboard has acknowledged the attempt's final status image.
     #[cfg(any(windows, test))]
@@ -1327,6 +1348,7 @@ struct Worker<B: Backend> {
     next_distance: Option<Instant>,
     next_after_discovery: Option<Instant>,
     after_devices: Vec<(u32, u32)>,
+    space_steps: SpaceSteps,
     #[cfg(any(windows, test))]
     motion: Option<crate::run::motion::ClientProducer>,
     #[cfg(any(windows, test))]
@@ -1361,6 +1383,7 @@ impl<B: Backend> Worker<B> {
             next_distance: None,
             next_after_discovery: None,
             after_devices: Vec::new(),
+            space_steps: SpaceSteps::default(),
             #[cfg(any(windows, test))]
             motion: None,
             #[cfg(any(windows, test))]
@@ -1469,25 +1492,26 @@ impl<B: Backend> Worker<B> {
                         let _ = outbox.events.try_send(ClientEvent::Disconnected);
                         return;
                     }
-                    Some(SteamVrEvent::SpaceChanged) => {
+                    Some(
+                        event @ (SteamVrEvent::SpaceChanged | SteamVrEvent::SpaceChangedBy(_)),
+                    ) => {
+                        let cause = if let SteamVrEvent::SpaceChangedBy(cause) = event {
+                            cause
+                        } else {
+                            SpaceChangeCause::UnknownEvent
+                        };
                         let fingerprint = self.backend.fingerprint();
-                        self.publish_fingerprint(
+                        let at = clock();
+                        let before = control.state().fingerprint;
+                        if let Some(step) = self.space_steps.event(
+                            at.saturating_duration_since(self.connected_since.unwrap_or(at)),
+                            cause,
+                            before,
                             fingerprint,
-                            SpaceChangeCause::UnknownEvent,
-                            clock(),
-                            control,
-                            outbox,
-                        );
-                        #[cfg(any(windows, test))]
-                        self.motion_event(
-                            clock(),
-                            crate::motion_record::SteamVrEvent::SpaceChanged,
-                            Some(SpaceChangeCause::UnknownEvent),
-                        );
-                    }
-                    Some(SteamVrEvent::SpaceChangedBy(cause)) => {
-                        let fingerprint = self.backend.fingerprint();
-                        self.publish_fingerprint(fingerprint, cause, clock(), control, outbox);
+                        ) {
+                            control.record_space_step(step);
+                        }
+                        self.publish_fingerprint(fingerprint, cause, at, control, outbox);
                         #[cfg(any(windows, test))]
                         self.motion_event(
                             clock(),
@@ -1531,8 +1555,9 @@ impl<B: Backend> Worker<B> {
                     SpaceChangeCause::ConnectionSettled => SpaceChangeCause::Connection,
                     cause => cause,
                 };
-                if fingerprint.is_some() {
-                    self.publish_fingerprint(fingerprint, cause, clock(), control, outbox);
+                if let Some(fingerprint) = fingerprint {
+                    self.space_steps.fingerprint_retry(fingerprint);
+                    self.publish_fingerprint(Some(fingerprint), cause, clock(), control, outbox);
                 } else {
                     self.observe_fingerprint(fingerprint, cause, clock(), control);
                 }
@@ -1558,6 +1583,13 @@ impl<B: Backend> Worker<B> {
         let now = clock();
         #[cfg(any(windows, test))]
         self.sample_motion(now, &clock, control);
+        if !control.stopping.load(Ordering::Acquire)
+            && let Some(step) = self
+                .space_steps
+                .poll(now.saturating_duration_since(self.connected_since.unwrap_or(now)))
+        {
+            control.record_space_step(step);
+        }
         self.sample_hmd_distances(now, &clock, control);
         let sample_at = now.saturating_duration_since(self.origin);
         let trial = control.sampling_trial(sample_at);
@@ -1851,6 +1883,21 @@ impl<B: Backend> Worker<B> {
         // Stamp immediately before the read, using the dongle capture's origin.
         let sampled_at = clock();
         let poses = self.backend.motion_poses(&self.motion_devices);
+        if let Some(hmd) = self
+            .motion_devices
+            .iter()
+            .find(|device| device.class == TrackedDeviceClass::Hmd)
+        {
+            let pose = poses
+                .iter()
+                .find(|input| input.device == hmd.device)
+                .filter(|input| input.connected && input.tracking_is_valid())
+                .and_then(|input| input.pose);
+            self.space_steps.record(
+                sampled_at.saturating_duration_since(self.connected_since.unwrap_or(sampled_at)),
+                pose,
+            );
+        }
         let t = sampled_at
             .saturating_duration_since(self.origin)
             .as_micros()
@@ -2120,6 +2167,7 @@ impl<B: Backend> Worker<B> {
 
     fn disconnect(&mut self, now: Instant, control: &Control) {
         if std::mem::take(&mut self.connected) {
+            self.space_steps.disconnect();
             #[cfg(any(windows, test))]
             {
                 self.motion_event(now, crate::motion_record::SteamVrEvent::Disconnected, None);
