@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use super::learning::{
-    LearningRuleStatistics, ModelCheck, ResumeWatch, TorsoDistance, WrongResume,
-};
+use super::learning::{LearningRuleStatistics, TorsoDistance};
 use super::leg;
 use super::mix::{self, Anchor};
 use super::model::{self, Observation, Pair};
 use super::parts::Parts;
 use super::prior::{PriorChoices, SelectedFit, record_binned_prior};
+use super::resume::{
+    ModelCheck, ResumeEnd, ResumePart, ResumeReport, ResumeSide, ResumeWatch, WrongResume,
+};
 use super::ridge::{self, Candidate, Frame, Ridge};
 use super::{
     BinnedPrior, EstimateOutput, Event, EventKind, Gate, Method, Offset, Params, Part, PartEvent,
@@ -192,6 +193,19 @@ impl Stop {
         }
     }
 }
+/// Snapshot the fitted models once, before the first pose can be learned.
+#[derive(Clone, Debug)]
+struct ResumeModels {
+    pairs: BTreeMap<ReferenceId, Pair>,
+    ridge: Option<Ridge>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ResumeState {
+    watch: ResumeWatch,
+    models: Option<ResumeModels>,
+}
+
 #[derive(Clone, Debug)]
 struct Tracker {
     phase: Phase,
@@ -279,8 +293,10 @@ pub struct Estimator {
     learning_guards: BTreeMap<u32, ReferenceGuard>,
     learning_guard_statistics: BTreeMap<u32, LearningGuardStatistics>,
     torso_distance: TorsoDistance,
-    resume_watches: BTreeMap<u32, ResumeWatch>,
+    resume_watches: BTreeMap<u32, ResumeState>,
     wrong_resumes: Vec<WrongResume>,
+    capture_resume_reports: bool,
+    resume_reports: Vec<ResumeReport>,
     learning_rule_statistics: BTreeMap<u32, LearningRuleStatistics>,
     connected: BTreeSet<u32>,
     parts: Parts,
@@ -336,10 +352,35 @@ impl Estimator {
             .copied()
             .fold(LearningRuleStatistics::default(), |sum, one| sum.plus(one))
     }
-    /// One entry for each time `resume_guard` left a tracker out, for the app
-    /// log. The motion record does not contain them.
+    /// One entry per suspicion. Classification is not another return.
     pub fn take_wrong_resumes(&mut self) -> Vec<WrongResume> {
+        self.take_resume_log_updates()
+            .into_iter()
+            .filter(|entry| entry.side == ResumeSide::Undecided)
+            .collect()
+    }
+    /// Application-log updates at the start and when a side is decided.
+    /// The motion record does not contain these rows.
+    pub fn take_resume_log_updates(&mut self) -> Vec<WrongResume> {
         std::mem::take(&mut self.wrong_resumes)
+    }
+    /// Evaluation can capture finished episodes. The runtime does not queue them.
+    pub fn enable_resume_reports(&mut self) {
+        self.capture_resume_reports = true;
+    }
+    pub fn take_resume_reports(&mut self) -> Vec<ResumeReport> {
+        std::mem::take(&mut self.resume_reports)
+    }
+    /// The end of a replay ends its open report rows, without a synthetic pose.
+    pub fn finish_resume_reports(&mut self, at_us: u64) {
+        if self.capture_resume_reports {
+            self.resume_reports
+                .extend(self.resume_watches.values_mut().filter_map(|s| {
+                    s.watch.finish(at_us, ResumeEnd::End);
+                    s.models = None;
+                    s.watch.take_completed()
+                }));
+        }
     }
     /// Coordinate-free fit diagnostics, empty in the default mode.
     pub fn fit_status(&self, part: Part) -> super::FitStatus {
@@ -733,7 +774,7 @@ impl Estimator {
     fn misplaced(&self, dev: u32) -> bool {
         self.resume_watches
             .get(&dev)
-            .is_some_and(ResumeWatch::excludes)
+            .is_some_and(|s| s.watch.excludes())
     }
     fn drop_misplaced(&self, refs: &mut BTreeMap<ReferenceId, Reference>) {
         refs.retain(|id, _| !matches!(id, ReferenceId::Tracker(dev) if self.misplaced(*dev)));
@@ -748,78 +789,93 @@ impl Estimator {
             refs.remove(&ReferenceId::Tracker(torso));
         }
     }
-    /// Notice a return to a wrong position, and when it is over.
+    /// Watch the actual tracker report after sending the outgoing pose.
     fn watch_resume(
         &mut self,
         sample: &TrackerSample,
         eligible: bool,
-        jumped: bool,
         refs: &BTreeMap<ReferenceId, Reference>,
     ) {
         if self.params.resume_guard != 1.0 {
             return;
         }
-        let mut watch = self.resume_watches.remove(&sample.dev).unwrap_or_default();
-        let check = watch
-            .needs_check(sample.at_us, &self.params)
-            .then(|| self.check_model(sample, refs));
-        watch.recover(sample.at_us, jumped, check, &self.params);
-        let found = watch.observe(sample, eligible, refs, &self.params);
-        self.resume_watches.insert(sample.dev, watch);
-        if found {
+        let mut state = self.resume_watches.remove(&sample.dev).unwrap_or_default();
+        let part = ResumePart::of(self.parts.status().torso, sample.dev);
+        let finding = state
+            .watch
+            .observe(sample, eligible, refs, part, &self.params);
+        let turn = self.gate == Gate::Turn;
+        if let Some(entry) = finding {
+            state.models = self.trackers.get(&sample.dev).map(|t| ResumeModels {
+                pairs: t.pairs.clone(),
+                ridge: t.ridge.clone(),
+            });
+            let before = state.watch.take_before_samples();
+            state.watch.set_before_model(before.iter().map(|p| {
+                check_resume_model(
+                    state.models.as_mut(),
+                    &p.sample,
+                    &p.refs,
+                    &p.ridge_refs,
+                    turn,
+                    &self.params,
+                )
+            }));
             let count = &mut self
                 .learning_rule_statistics
                 .entry(sample.dev)
                 .or_default()
                 .wrong_resumes;
             *count = count.saturating_add(1);
-            self.wrong_resumes.push(WrongResume {
-                at_us: sample.at_us,
-                dev: sample.dev,
-            });
+            self.wrong_resumes.push(entry);
         }
+        if state.watch.needs_check(sample.at_us) {
+            let ridge_refs = guarded(refs, &self.guards, sample.at_us);
+            let check = check_resume_model(
+                state.models.as_mut(),
+                sample,
+                refs,
+                &ridge_refs,
+                turn,
+                &self.params,
+            );
+            if let Some(update) = state.watch.check(sample.at_us, check, &self.params) {
+                self.wrong_resumes.push(update);
+            }
+        }
+        state.watch.end_due_jump(sample.at_us);
+        if let Some(report) = state.watch.take_completed() {
+            state.models = None;
+            if self.capture_resume_reports {
+                self.resume_reports.push(report);
+            }
+        }
+        if eligible {
+            state
+                .watch
+                .remember(*sample, refs, || guarded(refs, &self.guards, sample.at_us));
+        }
+        self.resume_watches.insert(sample.dev, state);
     }
-    /// How far the models, which stopped learning at the loss, are from here.
+    #[cfg(test)]
     fn check_model(
         &mut self,
         sample: &TrackerSample,
         refs: &BTreeMap<ReferenceId, Reference>,
     ) -> ModelCheck {
-        let ridge_refs = guarded(refs, &self.guards, sample.at_us);
-        let turn = self.gate == Gate::Turn;
         let Some(t) = self.trackers.get_mut(&sample.dev) else {
             return ModelCheck::NoModel;
         };
-        if let Some(ridge) = &mut t.ridge
-            && let Some(frame) = ridge.frame(sample, &ridge_refs, &self.params)
-            && let Some(model) = ridge.best(&frame, turn, &self.params)
-            && let Some(prediction) = model.predict(&frame)
-        {
-            return ModelCheck::Error {
-                distance: (sample.position - prediction).norm(),
-                sigma: model.sigma,
-            };
-        }
-        if let Some((id, pair)) = best_pair(t, refs, &self.params) {
-            let prediction = model::predict(
-                pair.theta(),
-                &refs[&id],
-                sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
-            );
-            return ModelCheck::Error {
-                distance: (sample.position - prediction).norm(),
-                sigma: pair.sigma(),
-            };
-        }
-        if t.ridge
-            .as_ref()
-            .is_some_and(|ridge| ridge.any_usable(turn, &self.params))
-            || t.pairs.values().any(|pair| pair.ready(&self.params))
-        {
-            ModelCheck::Unknown
-        } else {
-            ModelCheck::NoModel
-        }
+        let ridge_refs = guarded(refs, &self.guards, sample.at_us);
+        check_resume_models(
+            &t.pairs,
+            t.ridge.as_mut(),
+            sample,
+            refs,
+            &ridge_refs,
+            self.gate == Gate::Turn,
+            &self.params,
+        )
     }
     fn leg_refitted(&mut self, part: Part, at_us: u64) {
         if self.params.leg != 1.0 {
@@ -1030,10 +1086,13 @@ impl Estimator {
         self.learning_guards.clear();
         if matches!(reason, Reason::Calibration | Reason::SpaceChange) {
             self.floor = None;
-            self.resume_watches.clear();
+            let watches = std::mem::take(&mut self.resume_watches);
+            for mut state in watches.into_values() {
+                self.end_resume(&mut state, at_us, ResumeEnd::Reset);
+            }
         } else {
-            for watch in self.resume_watches.values_mut() {
-                watch.interrupt();
+            for state in self.resume_watches.values_mut() {
+                state.watch.interrupt(at_us);
             }
         }
         self.trackers
@@ -1046,9 +1105,9 @@ impl Estimator {
         self.guards.remove(&dev);
         self.learning_guards.remove(&dev);
         if reason == Reason::Reconnect {
-            self.interrupt_resume(dev);
-        } else {
-            self.resume_watches.remove(&dev);
+            self.reconnect_resume(dev, at_us);
+        } else if let Some(mut state) = self.resume_watches.remove(&dev) {
+            self.end_resume(&mut state, at_us, ResumeEnd::Reset);
         }
         let mut events = Vec::new();
         if let Some(t) = self.trackers.get_mut(&dev) {
@@ -1057,10 +1116,23 @@ impl Estimator {
         events.extend(self.forget_reference(ReferenceId::Tracker(dev), at_us));
         events
     }
-    /// The place before a reconnect is still the one to compare with.
-    fn interrupt_resume(&mut self, dev: u32) {
-        if let Some(watch) = self.resume_watches.get_mut(&dev) {
-            watch.interrupt();
+    fn end_resume(&mut self, state: &mut ResumeState, at_us: u64, reason: ResumeEnd) {
+        state.watch.finish(at_us, reason);
+        if let Some(report) = state.watch.take_completed()
+            && self.capture_resume_reports
+        {
+            self.resume_reports.push(report);
+        }
+    }
+    fn reconnect_resume(&mut self, dev: u32, at_us: u64) {
+        if let Some(state) = self.resume_watches.get_mut(&dev) {
+            state.watch.reconnect(at_us);
+            if let Some(report) = state.watch.take_completed() {
+                state.models = None;
+                if self.capture_resume_reports {
+                    self.resume_reports.push(report);
+                }
+            }
         }
     }
     /// A disconnect clears this tracker while other ridge models retain its
@@ -1070,7 +1142,7 @@ impl Estimator {
         self.reset_parts(at_us);
         self.guards.remove(&dev);
         self.learning_guards.remove(&dev);
-        self.interrupt_resume(dev);
+        self.reconnect_resume(dev, at_us);
         let mut events = Vec::new();
         if let Some(tracker) = self.trackers.get_mut(&dev) {
             events.push(reset(tracker, dev, Reason::Reconnect, at_us));
@@ -1214,7 +1286,9 @@ impl Estimator {
         if state3_started {
             // The position before a loss is forgotten even when the learning is
             // kept: unlearned-posture §3.6 makes no exception for a host change.
-            self.resume_watches.remove(&sample.dev);
+            if let Some(mut state) = self.resume_watches.remove(&sample.dev) {
+                self.end_resume(&mut state, sample.at_us, ResumeEnd::Reset);
+            }
         }
         let dependent_events = if state3_started && since_host_change.is_none() {
             self.learning_guards.remove(&sample.dev);
@@ -2058,14 +2132,12 @@ impl Estimator {
             return Vec::new();
         };
         let learning_guard = self.params.learn_guard == 1.0;
-        let mut jumped = false;
         if pending.sample == sample && pending.referenceable {
             // Keep the legacy reference guard independent: passive learning
             // detection in joint mode must not affect a later ridge switch.
             let guard = self.learning_guards.entry(sample.dev).or_default();
             let was_excluded = sample.at_us < guard.excluded_until;
             let (jump, far) = guard.observe(&sample, refs.get(&ReferenceId::Hmd), &self.params);
-            jumped = jump;
             if jump || far {
                 let started = learning_guard && !was_excluded;
                 self.statistics.learning_guard.detect(jump, far, started);
@@ -2093,7 +2165,7 @@ impl Estimator {
         }
         self.drop_misplaced(&mut refs);
         if pending.sample == sample {
-            self.watch_resume(&sample, pending.eligible, jumped, &refs);
+            self.watch_resume(&sample, pending.eligible, &refs);
             self.learn_parts(sample, &refs, pending.referenceable);
             self.watch_torso_distance(&sample, &refs);
         }
@@ -2105,7 +2177,7 @@ impl Estimator {
             || self
                 .resume_watches
                 .get(&sample.dev)
-                .is_some_and(|watch| watch.excludes() || watch.settling());
+                .is_some_and(|s| s.watch.excludes() || s.watch.settling());
         let Some(t) = self.trackers.get_mut(&sample.dev) else {
             return Vec::new();
         };
@@ -2538,12 +2610,78 @@ fn fallback(t: &Tracker, sample: TrackerSample, invalid: bool) -> EstimateOutput
         clamped: false,
     }
 }
+fn check_resume_model(
+    models: Option<&mut ResumeModels>,
+    sample: &TrackerSample,
+    refs: &BTreeMap<ReferenceId, Reference>,
+    ridge_refs: &BTreeMap<ReferenceId, Reference>,
+    turn: bool,
+    params: &Params,
+) -> ModelCheck {
+    let Some(models) = models else {
+        return ModelCheck::NoModel;
+    };
+    check_resume_models(
+        &models.pairs,
+        models.ridge.as_mut(),
+        sample,
+        refs,
+        ridge_refs,
+        turn,
+        params,
+    )
+}
+fn check_resume_models(
+    pairs: &BTreeMap<ReferenceId, Pair>,
+    mut ridge: Option<&mut Ridge>,
+    sample: &TrackerSample,
+    refs: &BTreeMap<ReferenceId, Reference>,
+    ridge_refs: &BTreeMap<ReferenceId, Reference>,
+    turn: bool,
+    params: &Params,
+) -> ModelCheck {
+    if let Some(ridge) = ridge.as_deref_mut()
+        && let Some(frame) = ridge.frame(sample, ridge_refs, params)
+        && let Some(model) = ridge.best(&frame, turn, params)
+        && let Some(prediction) = model.predict(&frame)
+    {
+        return ModelCheck::Error {
+            distance: (sample.position - prediction).norm(),
+            sigma: model.sigma,
+        };
+    }
+    if let Some((id, pair)) = best_ready_pair(pairs, refs, params) {
+        let prediction = model::predict(
+            pair.theta(),
+            &refs[&id],
+            sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
+        );
+        return ModelCheck::Error {
+            distance: (sample.position - prediction).norm(),
+            sigma: pair.sigma(),
+        };
+    }
+    if ridge.is_some_and(|ridge| ridge.any_usable(turn, params))
+        || pairs.values().any(|pair| pair.ready(params))
+    {
+        ModelCheck::Unknown
+    } else {
+        ModelCheck::NoModel
+    }
+}
 fn best_pair<'a>(
     t: &'a Tracker,
     refs: &BTreeMap<ReferenceId, Reference>,
     params: &Params,
 ) -> Option<(ReferenceId, &'a Pair)> {
-    t.pairs
+    best_ready_pair(&t.pairs, refs, params)
+}
+fn best_ready_pair<'a>(
+    pairs: &'a BTreeMap<ReferenceId, Pair>,
+    refs: &BTreeMap<ReferenceId, Reference>,
+    params: &Params,
+) -> Option<(ReferenceId, &'a Pair)> {
+    pairs
         .iter()
         .filter(|(id, p)| refs.contains_key(id) && p.ready(params))
         .min_by(|(ida, a), (idb, b)| {

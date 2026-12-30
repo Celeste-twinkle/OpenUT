@@ -12,6 +12,7 @@ mod model;
 mod params;
 mod parts;
 mod prior;
+mod resume;
 mod ridge;
 mod swaps;
 
@@ -21,7 +22,7 @@ pub use engine::{
     StandbyMethod, StandbyPose, Statistics,
 };
 pub use fit::{FitBaseline, FitCohortCounts, FitEvent, FitEventKind, FitSignature, FitStatus};
-pub use learning::{LearningRuleStatistics, WrongResume};
+pub use learning::LearningRuleStatistics;
 pub use mix::MixDiagnostics;
 pub use params::{ParameterError, Params};
 pub use parts::{PartEvent, PartEventKind, PartStatus};
@@ -29,6 +30,7 @@ pub use prior::{
     BinnedPrior, Part, PartPrior, PriorArchive, PriorError, PriorEvent, PriorGroup, PriorSnapshot,
     PriorState, PriorStatus, SubsetPrior,
 };
+pub use resume::{ResumeEnd, ResumeKind, ResumePart, ResumeReport, ResumeSide, WrongResume};
 pub use ridge::{RidgeLearned, RidgeScoreObservation, RidgeStatus, RidgeSubsetStatus};
 pub use swaps::{ModelSwapCounter, ModelSwaps};
 

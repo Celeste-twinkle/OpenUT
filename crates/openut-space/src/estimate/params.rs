@@ -81,6 +81,8 @@ pub struct Params {
     /// 1 leaves out a tracker which seems to resume at a wrong position.
     pub resume_guard: f64,
     pub resume_jump_m: f64,
+    pub resume_side_m: f64,
+    pub resume_hold_s: f64,
     /// 0 discards the learning in every state 3, as before.
     pub role_restart_s: f64,
     pub fit_watch: f64,
@@ -188,6 +190,8 @@ impl Default for Params {
             floor_self: 0.0,
             resume_guard: 0.0,
             resume_jump_m: 0.2,
+            resume_side_m: 0.15,
+            resume_hold_s: 1800.0,
             role_restart_s: 20.0,
             fit_watch: 0.0,
             fit_height_m: 0.03,
@@ -268,6 +272,7 @@ impl Params {
             self.ridge_tau_s,
             self.ridge_solve_s,
             self.ref_guard_s,
+            self.resume_hold_s,
             self.prior_weight,
             self.prior_check_m,
             self.prior_watch_m,
@@ -355,6 +360,7 @@ impl Params {
             || self.part_votes == 0
             || !(0.0..=1.0).contains(&self.torso_far_m)
             || !(0.0..=2.0).contains(&self.resume_jump_m)
+            || !(0.0..=2.0).contains(&self.resume_side_m)
             || self.prior_check_samples == 0
             || self.prior_watch_samples == 0
             || self.prior_min_samples == 0
@@ -506,6 +512,8 @@ impl Params {
                 "floor_self" => next.floor_self = v,
                 "resume_guard" => next.resume_guard = v,
                 "resume_jump_m" => next.resume_jump_m = v,
+                "resume_side_m" => next.resume_side_m = v,
+                "resume_hold_s" => next.resume_hold_s = v,
                 "role_restart_s" => next.role_restart_s = v,
                 "part_torso_gap_m" => next.part_torso_gap_m = v,
                 "part_torso_below_m" => next.part_torso_below_m = v,
@@ -718,6 +726,10 @@ mod tests {
             ),
             (300, 0.20, 0.15, 0.20)
         );
+        assert_eq!(
+            (defaults.resume_side_m, defaults.resume_hold_s),
+            (0.15, 1800.0)
+        );
         let mut p = defaults.clone();
         for name in [
             "outlier_keep",
@@ -756,6 +768,12 @@ mod tests {
             ),
             ("torso_far_m", ["0", "1"], ["-0.01", "1.01", "NaN", "inf"]),
             ("resume_jump_m", ["0", "2"], ["-0.01", "2.01", "NaN", "inf"]),
+            (
+                "resume_side_m",
+                ["0.10", "0.20"],
+                ["-0.01", "2.01", "NaN", "inf"],
+            ),
+            ("resume_hold_s", ["60", "1800"], ["0", "-1", "NaN", "inf"]),
         ] {
             for value in accepted {
                 p.set(name, value).unwrap();
