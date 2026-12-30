@@ -23,7 +23,7 @@ pub use engine::{
 };
 pub use fit::{FitBaseline, FitCohortCounts, FitEvent, FitEventKind, FitSignature, FitStatus};
 pub use learning::LearningRuleStatistics;
-pub use mix::MixDiagnostics;
+pub use mix::{LossDiagnostics, MixDiagnostics};
 pub use params::{ParameterError, Params};
 pub use parts::{PartEvent, PartEventKind, PartStatus};
 pub use prior::{
