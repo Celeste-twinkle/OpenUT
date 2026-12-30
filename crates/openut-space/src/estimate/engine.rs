@@ -121,6 +121,7 @@ pub struct PairStatus {
 struct Frozen {
     reference: ReferenceId,
     theta: [f64; 8],
+    joint: Option<Box<model::JointMix>>,
     offset: Offset,
     at_us: u64,
 }
@@ -129,6 +130,7 @@ struct FrozenRidge {
     model: ridge::Frozen,
     offset: Offset,
     at_us: u64,
+    leg_offset: bool,
 }
 #[derive(Clone, Debug, Default)]
 struct ReferenceGuard {
@@ -327,6 +329,10 @@ impl Estimator {
     /// Only present for a finite mixed prediction actually sent by `prepare`.
     pub fn mix_diagnostics(&self, dev: u32) -> Option<super::MixDiagnostics> {
         self.trackers.get(&dev)?.mix.diagnostics
+    }
+    /// Describes the prediction for the last prepared loss pose, if known.
+    pub fn loss_diagnostics(&self, dev: u32) -> Option<super::LossDiagnostics> {
+        self.trackers.get(&dev)?.mix.loss_diagnostics
     }
     pub fn statistics(&self) -> &Statistics {
         &self.statistics
@@ -1304,8 +1310,10 @@ impl Estimator {
                 .get(&sample.dev)
                 .is_some_and(|guard| sample.at_us < guard.excluded_until);
         let floor = self.floor_for(sample.dev);
-        let mix_enabled =
-            self.params.ood_mix != 0.0 && self.method == Method::Ridge && self.gate == Gate::Turn;
+        let variance_enabled = self.params.uses_loss_variance()
+            && self.method == Method::Ridge
+            && self.gate == Gate::Turn;
+        let mix_enabled = variance_enabled && self.params.ood_mix != 0.0;
         let mix_torso = self.known_torso() == Some(sample.dev);
         let turn_deg = match (self.method, self.parts.status().torso) {
             (Method::Ridge, Some(torso)) if torso == sample.dev => self.params.turn_torso_deg,
@@ -1313,12 +1321,13 @@ impl Estimator {
             _ => self.params.turn_undecided_deg,
         };
         let estimated_torso = (self.params.torso_est == 1.0
-            && mix_enabled
+            && variance_enabled
             && base_status(sample.status) == 4
-            && self
-                .trackers
-                .get(&sample.dev)
-                .is_some_and(|t| t.mix.ready()))
+            && (self.params.ood_mix != 2.0
+                || self
+                    .trackers
+                    .get(&sample.dev)
+                    .is_some_and(|t| t.mix.ready())))
         .then(|| self.known_torso())
         .flatten()
         .filter(|&torso| {
@@ -1362,6 +1371,7 @@ impl Estimator {
         }
         t.mix.torso = mix_torso;
         t.mix.diagnostics = None;
+        t.mix.loss_diagnostics = None;
         t.ridge_available_mask = None;
         if t.last_at.is_some_and(|last| sample.at_us < last) {
             self.statistics.backwards = self.statistics.backwards.saturating_add(1);
@@ -1408,7 +1418,7 @@ impl Estimator {
             t.loss_rotation = sample.rotation.normalized();
             t.loss_turn_deg = Some(turn_deg);
             t.turned = false;
-            if mix_enabled && t.stop.is_none() {
+            if variance_enabled && t.stop.is_none() {
                 t.mix.anchor = previous
                     .zip(refs.get(&ReferenceId::Hmd))
                     .and_then(|(p, h)| Anchor::new(&sample, p, h.position));
@@ -1868,29 +1878,16 @@ impl Estimator {
                         t.mix
                             .predict(active, &a.model, frame, &sample, &refs, &self.params);
                     mixed.map(|mut prediction| {
-                        if let Some(leg) = &mut t.leg {
-                            let blend = leg_input.and_then(|(torso, baselines)| {
-                                leg.blend(
-                                    &sample,
-                                    torso,
-                                    baselines,
-                                    prediction.position,
-                                    prediction.variance,
-                                )
-                            });
-                            let reconnect = if let Some(blend) = blend {
-                                prediction.blend_leg(blend) || a.at_us == sample.at_us
-                            } else {
-                                leg.pause()
-                            };
-                            if reconnect && let Some(previous) = previous {
-                                a.offset = Offset::new(
-                                    previous - prediction.position,
-                                    prediction.variance.sqrt(),
-                                    &self.params,
-                                );
-                                a.at_us = sample.at_us;
-                            }
+                        if blend_leg(&mut t.leg, leg_input, &sample, &mut prediction, a.at_us)
+                            && let Some(previous) = previous
+                        {
+                            a.offset = Offset::new(
+                                previous - prediction.position,
+                                prediction.variance.sqrt(),
+                                &self.params,
+                            );
+                            a.at_us = sample.at_us;
+                            a.leg_offset = self.params.ood_mix != 2.0;
                         }
                         (
                             prediction.position,
@@ -1899,15 +1896,58 @@ impl Estimator {
                         )
                     })
                 } else {
-                    a.model.predict(frame).map(|p| (p, None, None))
+                    a.model.predict(frame).map(|position| {
+                        let measured = (variance_enabled && t.turned)
+                            .then(|| {
+                                let leverage = a.model.leverage(frame)?;
+                                mix::Prediction::single(
+                                    position,
+                                    a.model
+                                        .variance_at_leverage(frame, leverage, &self.params)?,
+                                    leverage,
+                                )
+                            })
+                            .flatten();
+                        let Some(mut measured) = measured else {
+                            return (position, None, None);
+                        };
+                        if self.params.ood_mix != 2.0
+                            && blend_leg(&mut t.leg, leg_input, &sample, &mut measured, a.at_us)
+                            && let Some(previous) = previous
+                        {
+                            a.offset = Offset::new(
+                                previous - measured.position,
+                                measured.variance.sqrt(),
+                                &self.params,
+                            );
+                            a.at_us = sample.at_us;
+                        }
+                        (
+                            measured.position,
+                            Some(measured.diagnostics),
+                            Some(measured.variance),
+                        )
+                    })
                 };
                 if let (Some((prediction, diagnostics, variance)), Some(reference)) =
                     (prediction, refs.get(&ReferenceId::Hmd))
                 {
-                    t.mix.diagnostics = diagnostics;
-                    sent_variance = variance;
+                    if let (Some(diagnostics), Some(variance)) = (diagnostics, variance) {
+                        if lost {
+                            t.mix.loss_diagnostics = Some(loss_diagnostics(diagnostics, variance));
+                        }
+                        // Add variance reporting to old fallbacks without
+                        // changing the old mixture, offset, or torso cache.
+                        if t.mix.active.is_some() || self.params.ood_mix != 2.0 {
+                            sent_variance =
+                                (variance.is_finite() && variance >= 0.0).then_some(variance);
+                        }
+                        if t.mix.active.is_some() || diagnostics.leg_sigma_m.is_some() {
+                            t.mix.diagnostics = Some(diagnostics);
+                        }
+                    }
                     let mut ridge_params = self.params.clone();
-                    ridge_params.offset_tau_s = if t.mix.active.is_some() {
+                    ridge_params.offset_tau_s = if t.mix.active.is_some() && !a.leg_offset {
                         ridge_params.mix_offset_tau_s
                     } else {
                         ridge_params.ridge_offset_tau_s
@@ -1934,15 +1974,43 @@ impl Estimator {
                     position = previous.unwrap_or(sample.position);
                     state = if previous.is_some() { 1 } else { 2 };
                 }
-            } else if let Some(a) = &t.active {
+            } else if let Some(a) = &mut t.active {
                 if let Some(reference) = refs.get(&a.reference) {
-                    position = model::predict(
-                        a.theta,
-                        reference,
-                        sample.rotation.normalized().unwrap_or(Quat::IDENTITY),
-                    ) + a
-                        .offset
-                        .value(seconds(sample.at_us.saturating_sub(a.at_us)), &self.params);
+                    let rotation = sample.rotation.normalized().unwrap_or(Quat::IDENTITY);
+                    let mut prediction = model::predict(a.theta, reference, rotation);
+                    if variance_enabled
+                        && t.turned
+                        && let Some(joint) = &a.joint
+                        && let Some(leverage) = joint.leverage(reference, rotation)
+                        && let Some(variance) = joint.variance_at_leverage(leverage, &self.params)
+                        && let Some(mut measured) =
+                            mix::Prediction::single(prediction, variance, leverage)
+                    {
+                        if self.params.ood_mix != 2.0 {
+                            if blend_leg(&mut t.leg, leg_input, &sample, &mut measured, a.at_us)
+                                && let Some(previous) = previous
+                            {
+                                a.offset = Offset::new(
+                                    previous - measured.position,
+                                    measured.variance.sqrt(),
+                                    &self.params,
+                                );
+                                a.at_us = sample.at_us;
+                            }
+                            sent_variance = Some(measured.variance);
+                            if measured.diagnostics.leg_sigma_m.is_some() {
+                                t.mix.diagnostics = Some(measured.diagnostics);
+                            }
+                        }
+                        if lost {
+                            t.mix.loss_diagnostics =
+                                Some(loss_diagnostics(measured.diagnostics, measured.variance));
+                        }
+                        prediction = measured.position;
+                    }
+                    position = prediction
+                        + a.offset
+                            .value(seconds(sample.at_us.saturating_sub(a.at_us)), &self.params);
                     if sample.at_us == a.at_us
                         && let Some(last) = previous
                     {
@@ -2025,9 +2093,28 @@ impl Estimator {
         if !finite(position) || !finite(velocity) {
             self.statistics.nonfinite = self.statistics.nonfinite.saturating_add(1);
             hold(t, &sample, Reason::RefLost, &mut events);
+            sent_variance = None;
             position = previous.unwrap_or(Vec3::ZERO);
             velocity = Vec3::ZERO;
             state = if previous.is_some() { 1 } else { 2 };
+        }
+        let held_variance = (variance_enabled
+            && lost
+            && state < 2
+            && t.phase == Phase::Holding
+            && !t.turned
+            && t.stop.is_none()
+            && (t.hold_reason == Some(Reason::Still) || self.params.ood_mix == 2.0))
+            .then(|| t.mix.holding_variance(&sample, &refs))
+            .flatten();
+        if let Some(variance) = held_variance
+            && t.hold_reason == Some(Reason::Still)
+        {
+            t.mix.loss_diagnostics = Some(super::LossDiagnostics {
+                hold_weight: 1.0,
+                leverage: None,
+                sigma_m: Some(variance.sqrt()),
+            });
         }
         if status == 2 && t.phase == Phase::Tracking {
             self.floor = Some(self.floor.map_or(position.y, |old| old.min(position.y)));
@@ -2047,7 +2134,7 @@ impl Estimator {
         {
             leg.pause();
         }
-        if mix_enabled && state < 2 {
+        if variance_enabled && state < 2 {
             t.mix.remember(
                 &sample,
                 position,
@@ -2070,17 +2157,13 @@ impl Estimator {
         });
         if self.params.torso_est == 1.0
             && mix_torso
-            && mix_enabled
+            && variance_enabled
             && status == 4
             && state < 2
             && t.stop.is_none()
-            && t.mix.ready()
+            && (self.params.ood_mix != 2.0 || t.mix.ready())
         {
-            let variance = sent_variance.or_else(|| {
-                (t.phase == Phase::Holding && !t.turned)
-                    .then(|| t.mix.holding_variance(&sample, &refs))
-                    .flatten()
-            });
+            let variance = sent_variance.or(held_variance);
             t.estimated_torso = variance.map(|variance| ridge::EstimatedTorso {
                 dev: sample.dev,
                 at_us: sample.at_us,
@@ -2279,7 +2362,7 @@ impl Estimator {
                 rules.long_outliers = rules
                     .long_outliers
                     .saturating_add(u64::from(observation.reached_long_run()));
-                if self.params.ood_mix != 0.0
+                if self.params.uses_loss_variance()
                     && self.gate == Gate::Turn
                     && observation.learned()
                     && let Some(hmd) = refs.get(&ReferenceId::Hmd)
@@ -2526,7 +2609,7 @@ fn active_event(
     let elapsed = |at_us: u64| seconds(sample.at_us.saturating_sub(at_us));
     let (reference, score, offset) = if let Some(a) = &t.ridge_active {
         let mut ridge_params = params.clone();
-        ridge_params.offset_tau_s = if t.mix.active.is_some() {
+        ridge_params.offset_tau_s = if t.mix.active.is_some() && !a.leg_offset {
             ridge_params.mix_offset_tau_s
         } else {
             ridge_params.ridge_offset_tau_s
@@ -2705,6 +2788,7 @@ fn choose<'a>(
 fn hold(t: &mut Tracker, sample: &TrackerSample, reason: Reason, events: &mut Vec<Event>) {
     t.mix.active = None;
     t.mix.diagnostics = None;
+    t.mix.loss_diagnostics = None;
     if t.phase != Phase::Holding {
         events.push(event(
             sample.dev,
@@ -2741,6 +2825,44 @@ fn experimental_hold(
     }
     hold(t, sample, reason, events);
 }
+fn loss_diagnostics(diagnostics: mix::MixDiagnostics, variance: f64) -> super::LossDiagnostics {
+    super::LossDiagnostics {
+        hold_weight: diagnostics.hold_weight,
+        leverage: diagnostics
+            .leverage
+            .is_finite()
+            .then_some(diagnostics.leverage),
+        sigma_m: (variance.is_finite() && variance >= 0.0).then(|| variance.sqrt()),
+    }
+}
+
+/// Rejoin at the pose after applying leg geometry when its use or branch
+/// changes, including when the underlying predictor changes at this pose.
+fn blend_leg(
+    leg: &mut Option<Box<leg::State>>,
+    input: Option<(leg::Torso, leg::Baselines)>,
+    sample: &TrackerSample,
+    prediction: &mut mix::Prediction,
+    connected_at: u64,
+) -> bool {
+    let Some(leg) = leg else {
+        return false;
+    };
+    if let Some(blend) = input.and_then(|(torso, baselines)| {
+        leg.blend(
+            sample,
+            torso,
+            baselines,
+            prediction.position,
+            prediction.variance,
+        )
+    }) {
+        prediction.blend_leg(blend) || connected_at == sample.at_us
+    } else {
+        leg.pause()
+    }
+}
+
 /// Stop the output at the last position like the reset of state 3 does, but
 /// keep every fit. Its orientation is not a turn of the loss before it.
 fn hold_restart(t: &mut Tracker, sample: &TrackerSample, events: &mut Vec<Event>) {
@@ -2764,8 +2886,16 @@ fn connect(
     } else {
         choose(t, refs, params)
     }
-    .map(|(id, p)| (id, p.theta(), p.sigma(), p.score()));
-    if let Some((id, theta, sigma, score)) = selection {
+    .map(|(id, p)| {
+        (
+            id,
+            p.theta(),
+            p.sigma(),
+            p.score(),
+            p.mixture().map(Box::new),
+        )
+    });
+    if let Some((id, theta, sigma, score, joint)) = selection {
         let prediction = model::predict(
             theta,
             &refs[&id],
@@ -2775,6 +2905,7 @@ fn connect(
         t.active = Some(Frozen {
             reference: id,
             theta,
+            joint,
             offset: Offset::new(initial, sigma, params),
             at_us: sample.at_us,
         });
@@ -2823,13 +2954,21 @@ fn connect_mix(
         return false;
     };
     let initial = t.last_position.unwrap_or(sample.position) - prediction.position;
-    let offset = Offset::new(initial, prediction.variance.sqrt(), params);
+    // Old range mixing used the ridge RMS for reconnection. Its newly
+    // reported variance must not affect the old sent position.
+    let sigma = if params.ood_mix == 1.0 {
+        (model.sigma * model.sigma).sqrt()
+    } else {
+        prediction.variance.sqrt()
+    };
+    let offset = Offset::new(initial, sigma, params);
     let score = model.score;
     t.active = None;
     t.ridge_active = Some(FrozenRidge {
         model,
         offset,
         at_us: sample.at_us,
+        leg_offset: false,
     });
     t.mix.active = Some(active);
     t.ridge_ever_used = true;
@@ -2867,6 +3006,7 @@ fn connect_ridge(
         model,
         offset,
         at_us: sample.at_us,
+        leg_offset: false,
     });
     t.ridge_ever_used = true;
     t.blend = None;
@@ -2890,7 +3030,8 @@ fn return_to_ridge(
     params: &Params,
     events: &mut Vec<Event>,
 ) -> bool {
-    let selected = params.turn_select == 0.0
+    let selected = frame.selects_by_variance(params)
+        || params.turn_select == 0.0
         || best_pair(t, refs, params).is_none_or(|(_, pair)| {
             model
                 .score
@@ -2958,9 +3099,12 @@ fn connect_candidate(
         }
         return;
     }
+    let variance_selection = frame.is_some_and(|frame| frame.selects_by_variance(params));
     match candidate {
         Candidate::OutOfRange if gate == Gate::Turn => {
-            if params.turn_ood == 0.0 || best_pair(t, refs, params).is_none() {
+            if (params.turn_ood == 0.0 && !variance_selection)
+                || best_pair(t, refs, params).is_none()
+            {
                 experimental_hold(t, sample, Reason::Ood, events);
                 return;
             }
@@ -2977,7 +3121,7 @@ fn connect_candidate(
                 .zip(model.hold_score)
                 .is_some_and(|(ridge, hold)| ridge < hold);
             let selected = match gate {
-                Gate::Turn => params.turn_select == 0.0 || beats_joint,
+                Gate::Turn => variance_selection || params.turn_select == 0.0 || beats_joint,
                 Gate::Score => beats_joint && beats_hold,
             };
             if selected && let Some(frame) = frame {
@@ -3000,9 +3144,16 @@ fn connect_candidate(
         return;
     }
     // Turn gating deliberately ignores the hold score after the first turn.
-    let selection =
-        best_pair(t, refs, params).map(|(id, pair)| (id, pair.theta(), pair.sigma(), pair.score()));
-    if let Some((id, theta, sigma, score)) = selection {
+    let selection = best_pair(t, refs, params).map(|(id, pair)| {
+        (
+            id,
+            pair.theta(),
+            pair.sigma(),
+            pair.score(),
+            pair.mixture().map(Box::new),
+        )
+    });
+    if let Some((id, theta, sigma, score, joint)) = selection {
         let prediction = model::predict(
             theta,
             &refs[&id],
@@ -3016,6 +3167,7 @@ fn connect_candidate(
         t.active = Some(Frozen {
             reference: id,
             theta,
+            joint,
             offset,
             at_us: sample.at_us,
         });
