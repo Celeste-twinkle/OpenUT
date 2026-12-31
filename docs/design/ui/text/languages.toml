@@ -29,7 +29,7 @@ guide = "docs/guide/zh-Hant"
 installer = "chinesetraditional"
 
 [ko]
-released = false
+released = true
 name = "한국어"
 guide = "docs/guide/en"
 installer = "korean"

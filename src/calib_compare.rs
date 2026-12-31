@@ -18,7 +18,7 @@ use crate::calib_flow::{CalibrationFlowConfig, replay_attempt};
 mod history;
 mod report;
 mod types;
-pub use history::{AdaptiveHistoryReport, HistoryReport};
+pub use history::{AdaptiveHistoryReport, CarryHistoryReport, HistoryReport};
 pub use types::{
     ComparisonReport, EvaluationCell, Method, MethodOutcome, RecordReport, SyntheticTruth,
 };
@@ -129,7 +129,7 @@ pub fn compare_directory_with_history_clears(
     };
     let mut inputs = Vec::new();
     let mut history = ScaleHistory::default();
-    let mut adaptive_history = ScaleHistory::default();
+    let mut maps = history::MapHistories::new(methods.contains(&Method::HistCarry));
     for (path, result) in loaded {
         let file_name = path
             .file_name()
@@ -139,7 +139,7 @@ pub fn compare_directory_with_history_clears(
         let cleared_before = clear_names.contains(path.file_name().unwrap_or_default());
         if cleared_before {
             history.clear_for_setup(String::new());
-            adaptive_history.clear_for_setup(String::new());
+            maps.clear_for_setup();
         }
         let (record, input) = match result {
             Ok((trace, truth, recorded_center)) => {
@@ -153,11 +153,24 @@ pub fn compare_directory_with_history_clears(
                 };
                 let prior = history.legacy_prior(true, &prior_config);
                 let (map_changed, map_check) = history::recorded_map_change(&trace);
-                if map_changed {
-                    adaptive_history.clear_for_map_change(trace.started_at_unix_ms.to_string());
-                }
-                let adaptive_prior = adaptive_history.prior(true, &prior_config);
+                let restored_history =
+                    map_changed && maps.prepare_map_change(&trace, map_check, cleared_before);
+                let adaptive_prior = maps.adaptive.prior(true, &prior_config);
                 let metadata = replay_method(&trace, Method::Accel5, &common_overrides, None);
+                let carry = maps.carry.as_mut().map(|history| {
+                    let report = CarryHistoryReport {
+                        prior: history.prior(true, &prior_config),
+                        carried: history.carried(),
+                    };
+                    history::update_carry(
+                        history,
+                        &trace,
+                        &file_name,
+                        &canonical,
+                        metadata.1.as_ref(),
+                    );
+                    report
+                });
                 let (update, failure) = history::update(
                     &mut history,
                     &trace,
@@ -166,14 +179,14 @@ pub fn compare_directory_with_history_clears(
                     metadata.1.as_ref(),
                 );
                 let (mut adaptive_update, adaptive_failure) = history::update_adaptive(
-                    &mut adaptive_history,
+                    &mut maps.adaptive,
                     &trace,
                     &file_name,
                     &canonical,
                     metadata.1.as_ref(),
                 );
                 if let Some(update) = &mut adaptive_update {
-                    update.cleared_map_change = map_changed;
+                    update.cleared_map_change = map_changed && !restored_history;
                 }
                 let history_report = HistoryReport {
                     prior,
@@ -189,7 +202,9 @@ pub fn compare_directory_with_history_clears(
                         failure: adaptive_failure,
                         map_changed,
                         map_check,
+                        restored_history,
                     },
+                    carry,
                 };
                 compare_record(
                     file_name,
@@ -329,12 +344,10 @@ fn compare_record(
                 &trace,
                 *method,
                 common,
-                record.history.as_ref().map(|h| {
-                    if *method == Method::Hist {
-                        h.adaptive.prior
-                    } else {
-                        h.prior
-                    }
+                record.history.as_ref().and_then(|h| match method {
+                    Method::Hist => Some(h.adaptive.prior),
+                    Method::HistCarry => h.carry.map(|carry| carry.prior),
+                    _ => Some(h.prior),
                 }),
             )
             .0
@@ -390,7 +403,7 @@ fn method_config(
     let mut config = trace.config.clone();
     common(&mut config);
     method.configure(&mut config);
-    if method == Method::Hist
+    if matches!(method, Method::Hist | Method::HistCarry)
         && let Some(prior) = prior
     {
         config.fit.scale_prior_center = prior.center;

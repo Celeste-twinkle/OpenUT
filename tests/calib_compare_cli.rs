@@ -17,6 +17,7 @@ fn help_documents_default_methods_and_the_command_is_listed_globally() {
         "hist-2",
         "hist-3",
         "hist-5",
+        "hist-carry",
         "--history-clear-before",
         "--min-scale",
         "--max-scale",

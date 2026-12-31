@@ -1,4 +1,4 @@
-<!-- source: docs/guide/getting-started.md sha256:84d3a13db7a4 -->
+<!-- source: docs/guide/getting-started.md sha256:441db0214d9e -->
 
 [日本語](../getting-started.md) | English
 
@@ -28,7 +28,7 @@ For firmware and SteamVR versions verified with OpenUT, **check the release note
 ## Download
 
 1. Open the GitHub Releases page shared with you.
-2. Select `OpenUT-<version>-windows-x64-setup.exe` (for example, `OpenUT-0.2.0-windows-x64-setup.exe`) to download it.
+2. Select `OpenUT-<version>-windows-x64-setup.exe` (for example, `OpenUT-0.2.1-windows-x64-setup.exe`) to download it.
 
 > Closed beta releases aren't code-signed. If needed, you can verify the downloaded installer using the `.sha256` file on the same release page.
 

@@ -7,6 +7,7 @@ pub const SCALE_HISTORY_NIGHT_SD: f64 = 0.005;
 pub const SCALE_HISTORY_MIN_SD: f64 = 0.01;
 pub const SCALE_HISTORY_HUBER_K: f64 = 1.5;
 const SCALE_HISTORY_MIN_ENTRIES: usize = 3;
+const SCALE_HISTORY_MAP_SD: f64 = 0.03;
 const LEGACY_LIMIT: usize = 8;
 /// The width retained only by the hist-2/hist-3/hist-5 evaluation methods.
 pub const SCALE_HISTORY_PRIOR_SD: f64 = 0.03;
@@ -95,11 +96,83 @@ impl ScaleHistoryMapReason {
 }
 
 /// Coordinate-free first-stage evidence; raw transforms and origins stay private.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScaleHistoryMapCheck {
     pub changed: bool,
     pub reason: Option<ScaleHistoryMapReason>,
     pub hand_distance_m: Option<f64>,
+    /// None for unchanged and older attempts without return evidence.
+    pub returned: Option<bool>,
+    pub returned_distance_m: Option<f64>,
+    /// Index in the archive immediately before this attempt, newest first.
+    pub returned_history_slot: Option<usize>,
+}
+
+pub const SCALE_HISTORY_MAP_LIMIT: usize = 3;
+
+/// Newest-first histories for inactive maps. The key is private map evidence,
+/// or unit when replay follows the coordinate-free recorded archive slot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScaleHistoryMaps<K, H = ScaleHistory> {
+    maps: Vec<(K, H)>,
+}
+
+impl<K, H> Default for ScaleHistoryMaps<K, H> {
+    fn default() -> Self {
+        Self { maps: Vec::new() }
+    }
+}
+
+impl<K, H> ScaleHistoryMaps<K, H> {
+    pub fn from_newest_first(maps: Vec<(K, H)>) -> Option<Self> {
+        (maps.len() <= SCALE_HISTORY_MAP_LIMIT).then_some(Self { maps })
+    }
+
+    pub fn entries(&self) -> &[(K, H)] {
+        &self.maps
+    }
+
+    pub fn get(&self, slot: usize) -> Option<&H> {
+        self.maps.get(slot).map(|(_, history)| history)
+    }
+
+    pub fn clear(&mut self) {
+        self.maps.clear();
+    }
+
+    pub fn nearest(&self, mut distance: impl FnMut(&K) -> Option<f64>) -> Option<(usize, f64)> {
+        self.maps
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, (key, _))| distance(key).map(|distance| (slot, distance)))
+            .filter(|(_, distance)| distance.is_finite() && *distance >= 0.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Removes the selected archive before adding the old active map, so
+    /// returning to the oldest retained map never evicts it before restoration.
+    pub fn switch(&mut self, active_key: K, active: H, returned_slot: Option<usize>) -> Option<H> {
+        let returned = returned_slot
+            .filter(|&slot| slot < self.maps.len())
+            .map(|slot| self.maps.remove(slot).1);
+        self.maps.insert(0, (active_key, active));
+        self.maps.truncate(SCALE_HISTORY_MAP_LIMIT);
+        returned
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn map_archive_keeps_the_three_newest_and_restores_the_nearest_first() {
+    let mut maps = ScaleHistoryMaps::<f64, char>::default();
+    for (key, history) in [(0.3, 'a'), (0.1, 'b'), (0.05, 'c'), (0.02, 'd')] {
+        assert_eq!(maps.switch(key, history, None), None);
+    }
+    assert_eq!(maps.entries(), [(0.02, 'd'), (0.05, 'c'), (0.1, 'b')]);
+    let (slot, _) = maps.nearest(|key| Some((key - 0.079).abs())).unwrap();
+    assert_eq!(slot, 2);
+    assert_eq!(maps.switch(0.5, 'e', Some(slot)), Some('b'));
+    assert_eq!(maps.entries(), [(0.5, 'e'), (0.02, 'd'), (0.05, 'c')]);
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -116,6 +189,58 @@ pub struct ScalePrior {
     pub sd: f64,
     pub source: ScalePriorSource,
     pub count: usize,
+}
+
+/// Extra evidence from the previous map, used only by the offline comparison.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaleHistoryCarry {
+    pub center: f64,
+    pub se: f64,
+}
+
+/// An adaptive history with one optional observation outside the retention limit.
+#[derive(Clone, Debug, Default)]
+pub struct CarryScaleHistory {
+    history: ScaleHistory,
+    carry: Option<ScaleHistoryCarry>,
+}
+
+impl CarryScaleHistory {
+    pub fn carried(&self) -> Option<ScaleHistoryCarry> {
+        self.carry
+    }
+
+    pub fn clear(&mut self) {
+        // With no new evidence a second map clear must not inflate the width.
+        if !self.history.entries.is_empty() {
+            self.carry =
+                self.history
+                    .estimate(self.carry)
+                    .map(|(center, variance)| ScaleHistoryCarry {
+                        center,
+                        se: (SCALE_HISTORY_MAP_SD.powi(2) + variance).sqrt(),
+                    });
+        }
+        self.history = ScaleHistory::default();
+    }
+
+    pub fn prior(&self, enabled: bool, config: &FigureEightConfig) -> ScalePrior {
+        self.history.select_prior(
+            enabled,
+            config,
+            self.history.raw_prior_with_carry(self.carry),
+            SCALE_HISTORY_LIMIT,
+        )
+    }
+
+    pub fn add(&mut self, entry: ScaleHistoryEntry) -> ScaleHistoryUpdate {
+        let prior = self.history.raw_prior_with_carry(self.carry);
+        let update = self.history.add_using(entry, prior, SCALE_HISTORY_LIMIT);
+        if update.reset {
+            self.carry = None;
+        }
+        update
+    }
 }
 
 /// Extracts the unshrunk acceleration estimate, never a fitted posterior or after trace.
@@ -154,48 +279,64 @@ impl ScaleHistory {
 
     /// The unsuspended evidence is also used to test a new observation for deviation.
     pub fn raw_prior(&self) -> Option<(f64, f64)> {
+        self.raw_prior_with_carry(None)
+    }
+
+    fn raw_prior_with_carry(&self, carry: Option<ScaleHistoryCarry>) -> Option<(f64, f64)> {
+        let (center, center_variance) = self.estimate(carry)?;
+        let sd = (SCALE_HISTORY_NIGHT_SD.powi(2) + center_variance)
+            .sqrt()
+            .max(SCALE_HISTORY_MIN_SD);
+        Some((center, sd))
+    }
+
+    /// Huber centre and its nominal variance, before the night-to-night spread.
+    fn estimate(&self, carry: Option<ScaleHistoryCarry>) -> Option<(f64, f64)> {
+        if carry.is_none() && self.entries.len() < SCALE_HISTORY_MIN_ENTRIES {
+            return None;
+        }
         let recent: Vec<_> = self
             .entries
             .iter()
             .rev()
             .take(SCALE_HISTORY_LIMIT)
+            .map(|entry| (entry.scale, entry.se))
+            // Newest first, so the carried observation is the oldest one.
+            .chain(carry.map(|carry| (carry.center, carry.se)))
             .collect();
-        if recent.len() < SCALE_HISTORY_MIN_ENTRIES
-            || recent
-                .iter()
-                .any(|e| !e.scale.is_finite() || !e.se.is_finite() || e.se < 0.0)
+        if recent
+            .iter()
+            .any(|&(scale, se)| !scale.is_finite() || !se.is_finite() || se < 0.0)
         {
             return None;
         }
         let variance: Vec<_> = recent
             .iter()
-            .map(|e| e.se * e.se + SCALE_HISTORY_NIGHT_SD.powi(2))
+            .map(|&(_, se)| se * se + SCALE_HISTORY_NIGHT_SD.powi(2))
             .collect();
         let precision: f64 = variance.iter().map(|v| v.recip()).sum();
         if !precision.is_finite() || precision <= 0.0 {
             return None;
         }
-        let (min, max) = recent
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), entry| {
-                (min.min(entry.scale), max.max(entry.scale))
-            });
-        let mut center = self.median_recent(SCALE_HISTORY_LIMIT)?;
+        let (min, max) = recent.iter().fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(min, max), &(scale, _)| (min.min(scale), max.max(scale)),
+        );
+        let mut center = median(recent.iter().map(|&(scale, _)| scale).collect())?;
         for _ in 0..100 {
-            let (weighted, weight) =
-                recent
-                    .iter()
-                    .zip(&variance)
-                    .fold((0.0, 0.0), |(sum, weights), (e, variance)| {
-                        let residual = (e.scale - center).abs() / variance.sqrt();
-                        let huber = if residual <= SCALE_HISTORY_HUBER_K {
-                            1.0
-                        } else {
-                            SCALE_HISTORY_HUBER_K / residual
-                        };
-                        let weight = huber / variance;
-                        (sum + weight * e.scale, weights + weight)
-                    });
+            let (weighted, weight) = recent.iter().zip(&variance).fold(
+                (0.0, 0.0),
+                |(sum, weights), (&(scale, _), variance)| {
+                    let residual = (scale - center).abs() / variance.sqrt();
+                    let huber = if residual <= SCALE_HISTORY_HUBER_K {
+                        1.0
+                    } else {
+                        SCALE_HISTORY_HUBER_K / residual
+                    };
+                    let weight = huber / variance;
+                    (sum + weight * scale, weights + weight)
+                },
+            );
             let next = weighted / weight;
             if !next.is_finite() {
                 return None;
@@ -210,10 +351,7 @@ impl ScaleHistory {
             }
         }
         // Huber weights affect the centre, not its nominal precision.
-        let sd = (SCALE_HISTORY_NIGHT_SD.powi(2) + precision.recip())
-            .sqrt()
-            .max(SCALE_HISTORY_MIN_SD);
-        Some((center, sd))
+        Some((center, precision.recip()))
     }
 
     /// Frozen 12/15 rule for existing offline comparisons, not the live runtime.
@@ -262,22 +400,14 @@ impl ScaleHistory {
     }
 
     fn median_recent(&self, limit: usize) -> Option<f64> {
-        let mut values: Vec<_> = self
-            .entries
-            .iter()
-            .rev()
-            .take(limit)
-            .map(|entry| entry.scale)
-            .collect();
-        values.sort_by(f64::total_cmp);
-        let middle = values.len() / 2;
-        values.get(middle).map(|&right| {
-            if values.len() % 2 == 0 {
-                (values[middle - 1] + right) / 2.0
-            } else {
-                right
-            }
-        })
+        median(
+            self.entries
+                .iter()
+                .rev()
+                .take(limit)
+                .map(|entry| entry.scale)
+                .collect(),
+        )
     }
 
     /// Call only after the calibration itself has been successfully persisted.
@@ -364,6 +494,18 @@ impl ScaleHistory {
         self.cleared_at = Some(completed_at);
         self.cleared_by = Some(reason);
     }
+}
+
+fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    values.get(middle).map(|&right| {
+        if values.len().is_multiple_of(2) {
+            (values[middle - 1] + right) / 2.0
+        } else {
+            right
+        }
+    })
 }
 
 #[cfg(test)]
@@ -557,6 +699,132 @@ mod adaptive_tests {
         assert!(
             (actual - expected).abs() <= 1e-12,
             "{actual:.16} != {expected:.16}"
+        );
+    }
+
+    #[test]
+    fn clear_keeps_the_python_reference_carry_and_reuses_it_without_new_data() {
+        let mut h = CarryScaleHistory::default();
+        let config = FigureEightConfig::default();
+        let first_map = [(1.02, 0.02), (1.04, 0.03), (1.03, 0.04)];
+        for (scale, se) in first_map {
+            h.add(entry(scale, se));
+        }
+        // Clearing still uses the unsuspended evidence; this does not change the
+        // decision to fall back to the default prior before the clear.
+        h.history.suspended = true;
+        assert_eq!(h.prior(true, &config).source, ScalePriorSource::Suspended);
+        h.clear();
+        let carry = h.carried().unwrap();
+        close(carry.center, 1.026859144720947);
+        close(carry.se, 0.03386664651711969);
+        let prior = h.prior(true, &config);
+        assert_eq!(prior.count, 0);
+        assert_eq!(prior.source, ScalePriorSource::History);
+        close(prior.center, carry.center);
+        close(prior.sd, 0.03459696151854286);
+        h.add(entry(1.05, 0.02));
+        let prior = h.prior(true, &config);
+        close(prior.center, 1.0438414696415534);
+        close(prior.sd, 0.018354665572391564);
+        h.clear();
+        let carry = h.carried().unwrap();
+        close(carry.center, 1.0438414696415534);
+        close(carry.se, 0.034812264337074315);
+        h.clear();
+        assert_eq!(h.carried(), Some(carry));
+
+        let mut too_few = CarryScaleHistory::default();
+        for (scale, se) in &first_map[..2] {
+            too_few.add(entry(*scale, *se));
+        }
+        too_few.clear();
+        assert_eq!(too_few.carried(), None);
+        let prior = too_few.prior(true, &config);
+        assert_eq!((prior.center, prior.sd), (1.0, 0.05));
+        assert_eq!(prior.source, ScalePriorSource::TooFew);
+    }
+
+    #[test]
+    fn replays_the_anonymous_two_calibrations_after_the_december_28_clear() {
+        let mut h = CarryScaleHistory {
+            carry: Some(ScaleHistoryCarry {
+                center: 1.031552,
+                se: 0.031490,
+            }),
+            ..Default::default()
+        };
+        let config = FigureEightConfig::default();
+        // These are the scalar pairs in design 3.9, without device identifiers.
+        for (scale, se, expected) in [
+            (1.052574, 0.0188, 1.0472480533400674),
+            (1.031381, 0.0311, 1.0431968683830994),
+        ] {
+            let prior = h.prior(true, &config);
+            let weight = prior.sd.powi(2) / (prior.sd.powi(2) + se * se);
+            close(prior.center + weight * (scale - prior.center), expected);
+            h.add(entry(scale, se));
+        }
+    }
+
+    #[test]
+    fn carry_alone_detects_deviation_and_two_deviations_discard_it() {
+        let mut h = CarryScaleHistory {
+            carry: Some(ScaleHistoryCarry {
+                center: 1.03,
+                se: 0.03,
+            }),
+            ..Default::default()
+        };
+        let config = FigureEightConfig::default();
+        let first = h.add(entry(1.13, 0.02));
+        close(first.z.unwrap(), 2.721655269759089);
+        assert_eq!((first.deviation, first.reset), (1, false));
+        let next = h.prior(true, &config);
+        assert_eq!(
+            (next.source, next.center, next.sd),
+            (ScalePriorSource::Suspended, 1.0, 0.05)
+        );
+        let second = h.add(entry(1.15, 0.01));
+        assert_eq!((second.deviation, second.reset), (1, true));
+        assert_eq!(h.carried(), None);
+        assert_eq!(
+            h.history
+                .entries
+                .iter()
+                .map(|entry| entry.scale)
+                .collect::<Vec<_>>(),
+            [1.13, 1.15]
+        );
+        assert_eq!(h.prior(true, &config).source, ScalePriorSource::TooFew);
+    }
+
+    #[test]
+    fn carry_does_not_consume_one_of_the_sixteen_observation_slots() {
+        let mut h = CarryScaleHistory {
+            carry: Some(ScaleHistoryCarry {
+                center: 1.03,
+                se: 0.03,
+            }),
+            ..Default::default()
+        };
+        let config = FigureEightConfig::default();
+        for _ in 0..17 {
+            h.add(entry(1.05, 0.08));
+        }
+        let evidence = h.carried().unwrap();
+        let prior = h.prior(true, &config);
+        assert_eq!(prior.count, 16);
+        let carry_variance = evidence.se.powi(2) + SCALE_HISTORY_NIGHT_SD.powi(2);
+        let entry_variance = 0.08_f64.powi(2) + SCALE_HISTORY_NIGHT_SD.powi(2);
+        let precision = carry_variance.recip() + 16.0 / entry_variance;
+        close(
+            prior.center,
+            (evidence.center / carry_variance + 16.0 * 1.05 / entry_variance) / precision,
+        );
+        close(
+            prior.sd,
+            (SCALE_HISTORY_NIGHT_SD.powi(2) + precision.recip()).sqrt(),
         );
     }
 

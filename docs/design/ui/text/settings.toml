@@ -114,7 +114,8 @@ when = "いまの表示言語の音声があるときだけ出る。オンにす
 ja = "トラッカーのセットアップを音声で案内する"
 en = "Play voice guidance during tracker setup"
 zh-Hans = "在追踪器设置期间播放语音提示"
-zh-Hant = "在追蹤器設定期間播放語音提示"
+zh-Hant = "在追蹤器設定期間播放語音引導"
+ko = "트래커 설정 중 음성 안내 재생"
 
 [estimate_position]
 place = "設定の全般のページ。スイッチの名前"

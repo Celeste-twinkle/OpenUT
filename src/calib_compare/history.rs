@@ -2,8 +2,9 @@
 use crate::calib_attempt::{AttemptEnd, AttemptTrace};
 use crate::calib_flow::CalibrationFlowConfig;
 use openut_space::calib::{
-    FigureEightDiagnostics, ScaleHistory, ScaleHistoryEntry, ScaleHistoryMapCheck,
-    ScaleHistoryUpdate, ScalePrior, ScalePriorSource, scale_history_candidate,
+    CarryScaleHistory, FigureEightDiagnostics, ScaleHistory, ScaleHistoryCarry, ScaleHistoryEntry,
+    ScaleHistoryMapCheck, ScaleHistoryMaps, ScaleHistoryUpdate, ScalePrior, ScalePriorSource,
+    scale_history_candidate,
 };
 
 #[derive(Clone, Debug)]
@@ -17,6 +18,7 @@ pub struct HistoryReport {
     pub scale: Option<f64>,
     pub se: Option<f64>,
     pub adaptive: AdaptiveHistoryReport,
+    pub carry: Option<CarryHistoryReport>,
 }
 
 #[derive(Clone, Debug)]
@@ -28,6 +30,77 @@ pub struct AdaptiveHistoryReport {
     pub map_changed: bool,
     /// Recorded evidence only; comparisons never repeat the map-change decision.
     pub map_check: Option<ScaleHistoryMapCheck>,
+    /// A recorded return whose earlier history was available in this input folder.
+    pub restored_history: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CarryHistoryReport {
+    /// Prior and inherited value before inserting this record.
+    pub prior: ScalePrior,
+    pub carried: Option<ScaleHistoryCarry>,
+}
+
+/// The two comparison methods share the recorded map order but each keeps its own prior.
+pub(super) struct MapHistories {
+    pub adaptive: ScaleHistory,
+    pub carry: Option<CarryScaleHistory>,
+    archive: ScaleHistoryMaps<(), (ScaleHistory, Option<CarryScaleHistory>)>,
+}
+
+impl MapHistories {
+    pub fn new(with_carry: bool) -> Self {
+        Self {
+            adaptive: ScaleHistory::default(),
+            carry: with_carry.then(CarryScaleHistory::default),
+            archive: ScaleHistoryMaps::default(),
+        }
+    }
+
+    pub fn clear_for_setup(&mut self) {
+        self.adaptive.clear_for_setup(String::new());
+        if let Some(carry) = &mut self.carry {
+            carry.clear();
+        }
+        self.archive.clear();
+    }
+
+    pub fn prepare_map_change(
+        &mut self,
+        trace: &AttemptTrace,
+        check: Option<ScaleHistoryMapCheck>,
+        cleared_before: bool,
+    ) -> bool {
+        if let Some(check) = check.filter(|check| check.returned.is_some()) {
+            // A recorded map change is only committed on successful completion.
+            if trace.end != AttemptEnd::Completed || cleared_before {
+                return false;
+            }
+            let slot = if check.returned == Some(true) {
+                check.returned_history_slot.or_else(|| {
+                    // A slot-less record can be replayed unambiguously with one archive.
+                    (self.archive.entries().len() == 1).then_some(0)
+                })
+            } else {
+                None
+            };
+            if let Some((adaptive, carry)) =
+                self.archive
+                    .switch((), (self.adaptive.clone(), self.carry.clone()), slot)
+            {
+                self.adaptive = adaptive;
+                self.carry = carry;
+                return true;
+            }
+        }
+        // Older traces keep their original clear behavior, including failed attempts.
+        self.adaptive
+            .clear_for_map_change(trace.started_at_unix_ms.to_string());
+        if !cleared_before && let Some(carry) = &mut self.carry {
+            carry.clear();
+        }
+        false
+    }
 }
 
 pub(super) fn recorded_map_change(trace: &AttemptTrace) -> (bool, Option<ScaleHistoryMapCheck>) {
@@ -45,14 +118,9 @@ pub(super) fn update(
     canonical: &CalibrationFlowConfig,
     diagnostics: Option<&FigureEightDiagnostics>,
 ) -> (Option<ScaleHistoryUpdate>, Option<String>) {
-    update_using(
-        history,
-        trace,
-        file_name,
-        canonical,
-        diagnostics,
-        ScaleHistory::add_legacy,
-    )
+    update_using(trace, file_name, canonical, diagnostics, |entry| {
+        history.add_legacy(entry)
+    })
 }
 
 pub(super) fn update_adaptive(
@@ -62,23 +130,29 @@ pub(super) fn update_adaptive(
     canonical: &CalibrationFlowConfig,
     diagnostics: Option<&FigureEightDiagnostics>,
 ) -> (Option<ScaleHistoryUpdate>, Option<String>) {
-    update_using(
-        history,
-        trace,
-        file_name,
-        canonical,
-        diagnostics,
-        ScaleHistory::add,
-    )
+    update_using(trace, file_name, canonical, diagnostics, |entry| {
+        history.add(entry)
+    })
 }
 
-fn update_using(
-    history: &mut ScaleHistory,
+pub(super) fn update_carry(
+    history: &mut CarryScaleHistory,
     trace: &AttemptTrace,
     file_name: &str,
     canonical: &CalibrationFlowConfig,
     diagnostics: Option<&FigureEightDiagnostics>,
-    add: fn(&mut ScaleHistory, ScaleHistoryEntry) -> ScaleHistoryUpdate,
+) {
+    update_using(trace, file_name, canonical, diagnostics, |entry| {
+        history.add(entry)
+    });
+}
+
+fn update_using(
+    trace: &AttemptTrace,
+    file_name: &str,
+    canonical: &CalibrationFlowConfig,
+    diagnostics: Option<&FigureEightDiagnostics>,
+    add: impl FnOnce(ScaleHistoryEntry) -> ScaleHistoryUpdate,
 ) -> (Option<ScaleHistoryUpdate>, Option<String>) {
     if trace.end != AttemptEnd::Completed {
         return (None, Some("not_completed".into()));
@@ -88,16 +162,13 @@ fn update_using(
     };
     match scale_history_candidate(&canonical.fit, diagnostics) {
         Ok((scale, se)) => (
-            Some(add(
-                history,
-                ScaleHistoryEntry {
-                    completed_at: trace.started_at_unix_ms.to_string(),
-                    attempt: file_name.to_owned(),
-                    scale,
-                    se,
-                    deviation: 0,
-                },
-            )),
+            Some(add(ScaleHistoryEntry {
+                completed_at: trace.started_at_unix_ms.to_string(),
+                attempt: file_name.to_owned(),
+                scale,
+                se,
+                deviation: 0,
+            })),
             None,
         ),
         Err(reason) => (Some(ScaleHistoryUpdate::skipped(reason)), None),
