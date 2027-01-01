@@ -7,6 +7,9 @@ import { completeFiles, isDocsAppPr, isTrustedPr, touchedPaths } from './pr-trus
 const fullSha = (value) => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const validRepo = (value) => typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value)
   && value.split('/').every((part) => part !== '.' && part !== '..');
+// PR numbers are local to each repository. Only upstream used #1 for wake events.
+const validTarget = (repo, number) => Number.isSafeInteger(number) && number > 0
+  && !(number === 1 && repo.toLowerCase() === 'rytaryu/openut');
 const httpStatus = (error) => {
   const value = error?.httpStatus ?? error?.status;
   return Number.isInteger(value) && value >= 100 && value <= 599 ? value : undefined;
@@ -88,8 +91,9 @@ function safeEvidence(evidence) {
 }
 
 export async function probe({ gh, repo, numbers, log = console.log, sourceSha }) {
-  if (!validRepo(repo) || !Array.isArray(numbers) || numbers.some((number) => !Number.isSafeInteger(number)
-    || number <= 1)) throw new Error('Invalid probe target');
+  if (!validRepo(repo) || !Array.isArray(numbers) || numbers.some((number) => !validTarget(repo, number))) {
+    throw new Error('Invalid probe target');
+  }
   const results = [];
   for (const number of [...new Set(numbers)]) {
     let result = { number, state: 'pending', reason: 'target-ineligible' };
@@ -135,7 +139,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const repo = process.env.GITHUB_REPOSITORY;
   const gh = safeGitHubClient({ repo, token: process.env.GITHUB_TOKEN });
   const targets = explicit?.map(Number) ?? (await gh.list('/pulls?state=open'))
-    .filter((pr) => pr.number > 1 && eligible(pr, repo)).map((pr) => pr.number);
+    .filter((pr) => validTarget(repo, pr.number) && eligible(pr, repo)).map((pr) => pr.number);
   if (current) targets.push(Number(current));
   await probe({ gh, repo, numbers: targets, sourceSha: process.env.PROBE_COMMIT });
 }

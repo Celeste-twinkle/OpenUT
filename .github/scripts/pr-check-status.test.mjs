@@ -434,9 +434,9 @@ test('the CLI adds its own PR, deduplicates targets and labels the reader source
   assert.doesNotMatch(JSON.stringify(unknownSource), /synthetic-private/);
 });
 
-test('the CLI rejects malformed, unsafe and former wake PR targets before API reads', () => {
+test('the CLI rejects malformed and unsafe PR targets before API reads', () => {
   for (const env of [
-    { TARGET_PRS: '809;bad' }, { TARGET_PRS: '1' }, { TARGET_PRS: '-1' },
+    { TARGET_PRS: '809;bad' }, { TARGET_PRS: '0' }, { TARGET_PRS: '-1' },
     { TARGET_PRS: '9007199254740992' }, { CURRENT_PR: '811;bad' },
   ]) {
     assert.throws(() => runCli(env), (error) => {
@@ -447,9 +447,17 @@ test('the CLI rejects malformed, unsafe and former wake PR targets before API re
   }
 });
 
+test('only the upstream repository reserves its former wake PR number', () => {
+  assert.throws(() => runCli({ TARGET_PRS: '1' }, true), /Invalid probe target/);
+  const [first] = runCli({ TARGET_PRS: '1', CURRENT_PR: '1' }).trim().split('\n').map(JSON.parse);
+  assert.equal(first.number, 1);
+  assert.equal(first.state, 'success');
+  assert.equal(first.evidence.length, 6);
+});
+
 test('all-open diagnostics discover eligible owner PRs and preserve the current PR target', () => {
   const lines = runCli({ TARGET_PRS: 'all-open', CURRENT_PR: '811' }).trim().split('\n').map(JSON.parse);
-  assert.deepEqual(lines.map((item) => item.number), [809, 811]);
+  assert.deepEqual(lines.map((item) => item.number), [809, 1, 811]);
   assert.ok(lines.every((item) => item.state === 'success' && item.source === SHA));
 });
 
