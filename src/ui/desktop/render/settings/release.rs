@@ -447,7 +447,8 @@ pub(super) fn report(
 ) -> Option<Action> {
     let mut result = None;
     let report = &state.release.report;
-    let feedback = inline(language, &report.notices);
+    let mut feedback = inline(language, &report.notices);
+    feedback.push(Inline::new(Tone::Hint, settings::report_privacy(language)));
     let group = panel(ui, 2, &feedback);
     let first = Rect::from_min_size(group.min, vec2(group.width(), 52.0 + height(&feedback)));
     let first_row = row(first, 0);
@@ -1078,7 +1079,8 @@ mod grouped_rows_tests {
                     .collect();
                 assert_eq!(panels.len(), 1);
                 let panel = panels[0];
-                let first_extra = if feedback { 28.0 } else { 0.0 };
+                let privacy_height = if report_page { 48.0 } else { 0.0 };
+                let first_extra = privacy_height + if feedback { 28.0 } else { 0.0 };
                 assert_eq!(
                     panel.height(),
                     104.0 + first_extra + if feedback && !report_page { 28.0 } else { 0.0 }
@@ -1194,6 +1196,43 @@ mod beta_tests {
                 modifiers: egui::Modifiers::NONE,
             })
             .collect()
+    }
+
+    #[test]
+    fn report_privacy_is_visible_before_the_github_link_in_every_released_language() {
+        for &language in openut::language::released() {
+            let context = egui::Context::default();
+            let (fonts, _) = crate::ui::desktop::fonts::load_with_selection(language).unwrap();
+            context.set_fonts(fonts);
+            context.set_visuals(super::super::super::visuals());
+            let mut state = SettingsState::default();
+            for completed in [false, true] {
+                if completed {
+                    assert!(state.release.report.begin());
+                    state.release.report.finished(Ok(false));
+                }
+                let mut output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(700.0, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| assert_eq!(report(ui, language, &state), None),
+                );
+                output.textures_delta.clear();
+                let link = text(&output.shapes, settings::open_github(language));
+                for line in settings::report_privacy(language).lines() {
+                    let hint = text(&output.shapes, line);
+                    let bounds = Rect::from_min_size(hint.pos, hint.galley.size());
+                    assert!(
+                        bounds.bottom() < link.pos.y && bounds.right() <= 684.0,
+                        "{language:?}: {bounds:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ OpenUT を使うあいだは VIVE Hub を終了してください。詳しくは
 {changelog}
 <!-- openut:changes end -->
 
-不具合が発生した場合は、設定の「問題の報告」から報告ファイルを作成し、[Issues](https://github.com/Rytaryu/OpenUT/issues) でご報告ください。報告ファイルは自動送信されません。位置などの記録を含むため、公開 Issue にそのまま添付しないでください。
+不具合が発生した場合は、[Issues](https://github.com/Rytaryu/OpenUT/issues) でご報告ください。設定の「問題の報告」で作成した報告ファイルは、添付しなくてもかまいません。報告ファイルには位置などの記録が含まれ、公開の Issue に添付すると取り消せません。添付してもよい場合だけ添付してください。報告ファイルは自動送信されません。
 
 ## 動作確認環境
 
@@ -32,3 +32,28 @@ OpenUT を使うあいだは VIVE Hub を終了してください。詳しくは
 | VIVE Hub Runtime | {vive_hub} |
 | SteamVR | {steamvr} |
 | HMD | {headset} |
+
+<!-- openut:notes en -->
+If you're using OpenUT {manual_update_through} or earlier, you can't update from the app. Download the installer and run it over your existing installation.
+
+## How to update
+
+If you already use OpenUT, you can update from the app.
+
+1. Close SteamVR.
+2. In OpenUT settings, open "About".
+3. Select "Update and restart".
+
+If the update doesn't work, follow the installation steps below to install over your existing copy.
+
+## How to install
+
+1. Download `OpenUT-{version}-windows-x64-setup.exe` from Assets.
+2. Exit OpenUT and close VIVE Hub and SteamVR.
+3. Run the installer.
+
+Keep VIVE Hub closed while using OpenUT. For details, see the [user guide](https://github.com/Rytaryu/OpenUT/blob/v{version}/docs/guide/en/getting-started.md).
+
+<!-- openut:changes en -->
+{changelog_en}
+<!-- openut:changes end -->

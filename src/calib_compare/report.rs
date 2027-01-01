@@ -33,11 +33,33 @@ impl ComparisonReport {
                 "保存された診断"
             }
         )?;
-        writeln!(
+        let show_carry = self.methods.contains(&Method::HistCarry);
+        let show_returns = self.records.iter().any(|record| {
+            record
+                .history
+                .as_ref()
+                .and_then(|h| h.adaptive.map_check)
+                .is_some_and(|check| check.returned.is_some())
+        });
+        write!(
             out,
             "\n| 番号 | ファイル名 | off_pivot_rms_m | 区間（秒） | ŝ_s | ŝ_a | β̂（s²） | scale_se_used | 戻した理由 | 診断の失敗 | 評価から除く理由 | 履歴 ŝ | 履歴 se | 履歴への追加 | z | 外れた向き | 作り直し | 消去指定 | hist-3 中心 | 記録のscale_prior_center | 完了後の倍率（参考） | HAC標準誤差/倍率 | 完了後の秒 | 参考値なしの理由 | hist 中心 | hist 幅 | hist z | hist 外れたか | 地図変更 | 地図変更の理由 | 手の位置の距離(m) |"
         )?;
-        writeln!(out, "|{}|", ["---"; 31].join("|"))?;
+        if show_carry {
+            write!(
+                out,
+                " hist-carry 中心 | hist-carry 幅 | 引き継ぎの中心 | 引き継ぎの標準誤差 |"
+            )?;
+        }
+        if show_returns {
+            write!(
+                out,
+                " 記録で前の地図に戻ったか | 戻った組との距離(m) | 再生で履歴を戻したか |"
+            )?;
+        }
+        writeln!(out)?;
+        let columns = 31 + 4 * usize::from(show_carry) + 3 * usize::from(show_returns);
+        writeln!(out, "|{}|", ["---"; 38][..columns].join("|"))?;
         for (i, record) in self.records.iter().enumerate() {
             let d = record.diagnostics.as_ref();
             let h = record.history.as_ref();
@@ -78,7 +100,7 @@ impl ComparisonReport {
                 .and_then(|r| r.as_ref().err())
                 .map(|e| format!("{e:?}"))
                 .or_else(|| record.after_reference_failure.clone());
-            writeln!(
+            write!(
                 out,
                 "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 i + 1,
@@ -127,6 +149,32 @@ impl ComparisonReport {
                     .map_or("—", |reason| reason.name()),
                 number(map_check.and_then(|check| check.hand_distance_m)),
             )?;
+            if show_carry {
+                let carry = h.and_then(|h| h.carry);
+                let carried = carry.and_then(|h| h.carried);
+                write!(
+                    out,
+                    " {} | {} | {} | {} |",
+                    number(carry.map(|h| h.prior.center)),
+                    number(carry.map(|h| h.prior.sd)),
+                    carried.map_or_else(|| "-".into(), |value| number(Some(value.center))),
+                    carried.map_or_else(|| "-".into(), |value| number(Some(value.se))),
+                )?;
+            }
+            if show_returns {
+                let returned = map_check.and_then(|check| check.returned);
+                write!(
+                    out,
+                    " {} | {} | {} |",
+                    returned.map_or_else(|| "—".into(), |value| value.to_string()),
+                    number(map_check.and_then(|check| check.returned_distance_m)),
+                    returned.map_or_else(
+                        || "—".into(),
+                        |_| { adaptive.is_some_and(|h| h.restored_history).to_string() }
+                    ),
+                )?;
+            }
+            writeln!(out)?;
         }
         writeln!(out, "\n## 記録ごとの結果\n")?;
         writeln!(

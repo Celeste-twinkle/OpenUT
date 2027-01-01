@@ -36,8 +36,8 @@ fn record(methods: Vec<MethodOutcome>) -> RecordReport {
 #[test]
 fn selected_methods_keep_order_and_reject_unknown_empty_or_repeated_names() {
     assert_eq!(
-        Method::parse_list("accel-5,joint-3"),
-        Some(vec![Method::Accel5, Method::Joint3])
+        Method::parse_list("accel-5,hist-carry,joint-3"),
+        Some(vec![Method::Accel5, Method::HistCarry, Method::Joint3])
     );
     for invalid in ["", "unknown", "accel-5,", ",saved", "saved,saved", " saved"] {
         assert_eq!(Method::parse_list(invalid), None, "{invalid}");
@@ -59,7 +59,8 @@ fn selected_methods_keep_order_and_reject_unknown_empty_or_repeated_names() {
             "hist-2",
             "hist-3",
             "hist-5",
-            "hist"
+            "hist",
+            "hist-carry"
         ]
     );
 }
@@ -104,7 +105,8 @@ fn definitions_set_ranges_and_priors_without_changing_common_overrides() {
             | Method::Hist2
             | Method::Hist3
             | Method::Hist5
-            | Method::Hist => 0.05,
+            | Method::Hist
+            | Method::HistCarry => 0.05,
             Method::Static10 | Method::Accel10 => 0.10,
             Method::StaticNone | Method::AccelNone => 1000.0,
             Method::Saved => unreachable!(),

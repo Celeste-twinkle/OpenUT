@@ -46,10 +46,11 @@ const CALIB_COMPARE_OPTIONS: &str = "\
 フォルダーのJSON記録を試行の開始時刻の順に比べます。同じ時刻ならファイル名の順に並べます。入力は書き換えません。
   --methods a,b,...（指定した順に出力）
   saved, scale1, joint-3, static-3, static-5, static-10, static-none,
-  accel-3, accel-5, accel-10, accel-none, hist-2, hist-3, hist-5, hist
+  accel-3, accel-5, accel-10, accel-none, hist-2, hist-3, hist-5, hist, hist-carry
   --history-clear-before FILE（その記録の前で履歴を消去。複数指定可）
 履歴はフォルダー内の完了した試行の八の字の推定から作ります。
 hist は標準誤差から履歴の中心と幅を求め、地図が替わった印のある記録の前で履歴を消去します。
+hist-carry は履歴を消去する前の中心を幅の広い事前分布として引き継ぎます。使う場合は --methods で指定してください。
 hist-2・hist-3・hist-5 は12/15の規則で計算します。消去の指定はすべての履歴に適用します。
 完了後の倍率は評価用の参考値で、履歴には使いません。
 再生の引数はすべての方式に当てます。使える引数は calib-replay --help を参照してください。
@@ -554,7 +555,10 @@ fn parse_calib_compare(
     }
     let mut options = CalibCompareOptions {
         path: path.into(),
-        methods: Method::ALL.to_vec(),
+        methods: Method::ALL
+            .into_iter()
+            .filter(|m| *m != Method::HistCarry)
+            .collect(),
         overrides: Vec::new(),
         history_clear_before: Vec::new(),
     };
@@ -1241,8 +1245,9 @@ mod command_tests {
             parse_calib_compare([OsString::from("synthetic")].into_iter())
                 .unwrap()
                 .unwrap()
-                .methods,
-            Method::ALL
+                .methods
+                .as_slice(),
+            &Method::ALL[..15]
         );
     }
 
@@ -1252,7 +1257,7 @@ mod command_tests {
             [
                 "synthetic",
                 "--methods",
-                "hist-5,hist-2,hist-3",
+                "hist-5,hist-2,hist-3,hist-carry",
                 "--history-clear-before",
                 "one.json",
                 "--history-clear-before",
@@ -1265,7 +1270,12 @@ mod command_tests {
         .unwrap();
         assert_eq!(
             options.methods,
-            vec![Method::Hist5, Method::Hist2, Method::Hist3]
+            vec![
+                Method::Hist5,
+                Method::Hist2,
+                Method::Hist3,
+                Method::HistCarry
+            ]
         );
         assert_eq!(
             options.history_clear_before,
@@ -1290,7 +1300,7 @@ mod command_tests {
     }
 
     #[test]
-    fn calib_compare_hist_matches_the_actual_calib_replay_prior_arguments() {
+    fn calib_compare_adaptive_priors_match_the_actual_calib_replay_arguments() {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let directory = env::temp_dir().join(format!(
@@ -1317,7 +1327,9 @@ mod command_tests {
             [
                 directory.clone().into_os_string(),
                 "--methods".into(),
-                "accel-5,hist-3,hist".into(),
+                "accel-5,hist-3,hist,hist-carry".into(),
+                "--history-clear-before".into(),
+                "3.json".into(),
             ]
             .into_iter(),
         )
@@ -1325,36 +1337,57 @@ mod command_tests {
         .unwrap();
         assert_eq!(
             parsed.methods,
-            [Method::Accel5, Method::Hist3, Method::Hist]
+            [
+                Method::Accel5,
+                Method::Hist3,
+                Method::Hist,
+                Method::HistCarry
+            ]
         );
-        let report = calib_compare::compare_directory(&directory, &parsed.methods, |_| {}).unwrap();
-        let record = &report.records[3];
-        let prior = record.history.as_ref().unwrap().adaptive.prior;
-        assert_eq!(prior.source, openut_space::calib::ScalePriorSource::History);
-        let flags = [
-            ("--scale-method", "staged".to_owned()),
-            ("--scale-estimator", "accel".to_owned()),
-            ("--scale-prior-center", prior.center.to_string()),
-            ("--scale-prior-sd", prior.sd.to_string()),
-            ("--min-scale", "0.85".to_owned()),
-            ("--max-scale", "1.15".to_owned()),
-        ];
-        let args = std::iter::once(directory.join(&record.file_name).into_os_string()).chain(
-            flags
-                .into_iter()
-                .flat_map(|(flag, value)| [flag.into(), OsString::from(value)]),
-        );
-        let options = parse_calib_replay(args).unwrap().unwrap();
-        let mut diagnostic = Vec::new();
-        let (_, direct, _) =
-            replay_file(&options.path, &options.overrides, &mut diagnostic).unwrap();
-        let fit = direct.trace.diagnostics.unwrap().fit.unwrap().fit.unwrap();
-        let actual = record.methods[2].transform.unwrap();
-        assert_eq!(actual.axis_map, fit.axis_map);
-        assert_eq!(actual.position_offset_ms, fit.offset_ms);
-        assert!((actual.calibration.scale - fit.calibration.scale).abs() < 1e-9);
-        assert!((actual.calibration.yaw_rad - fit.calibration.yaw_rad).abs() < 1e-9);
-        assert!((actual.calibration.translation - fit.calibration.translation).norm() < 1e-9);
+        for (index, clears) in [(2, &[][..]), (3, parsed.history_clear_before.as_slice())] {
+            let report = calib_compare::compare_directory_with_history_clears(
+                &directory,
+                &parsed.methods,
+                clears,
+                |_| {},
+            )
+            .unwrap();
+            let record = &report.records[3];
+            let history = record.history.as_ref().unwrap();
+            let prior = if clears.is_empty() {
+                history.adaptive.prior
+            } else {
+                let carry = history.carry.unwrap();
+                assert!(carry.carried.is_some());
+                assert_eq!(carry.prior.count, 0);
+                carry.prior
+            };
+            assert_eq!(prior.source, openut_space::calib::ScalePriorSource::History);
+            let flags = [
+                ("--scale-method", "staged".to_owned()),
+                ("--scale-estimator", "accel".to_owned()),
+                ("--scale-prior-center", prior.center.to_string()),
+                ("--scale-prior-sd", prior.sd.to_string()),
+                ("--min-scale", "0.85".to_owned()),
+                ("--max-scale", "1.15".to_owned()),
+            ];
+            let args = std::iter::once(directory.join(&record.file_name).into_os_string()).chain(
+                flags
+                    .into_iter()
+                    .flat_map(|(flag, value)| [flag.into(), OsString::from(value)]),
+            );
+            let options = parse_calib_replay(args).unwrap().unwrap();
+            let mut diagnostic = Vec::new();
+            let (_, direct, _) =
+                replay_file(&options.path, &options.overrides, &mut diagnostic).unwrap();
+            let fit = direct.trace.diagnostics.unwrap().fit.unwrap().fit.unwrap();
+            let actual = record.methods[index].transform.unwrap();
+            assert_eq!(actual.axis_map, fit.axis_map);
+            assert_eq!(actual.position_offset_ms, fit.offset_ms);
+            assert!((actual.calibration.scale - fit.calibration.scale).abs() < 1e-9);
+            assert!((actual.calibration.yaw_rad - fit.calibration.yaw_rad).abs() < 1e-9);
+            assert!((actual.calibration.translation - fit.calibration.translation).norm() < 1e-9);
+        }
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1973,6 +2006,7 @@ mod command_tests {
             changed: true,
             reason: Some(openut_space::calib::ScaleHistoryMapReason::Distance),
             hand_distance_m: Some(0.412),
+            ..openut_space::calib::ScaleHistoryMapCheck::default()
         });
         fs::write(&path, calib_attempt::to_bytes(&trace).unwrap()).unwrap();
         let mut out = Vec::new();

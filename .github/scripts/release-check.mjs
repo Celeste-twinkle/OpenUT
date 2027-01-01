@@ -91,7 +91,7 @@ export function verifiedList(value) {
   };
 }
 
-export function prepareRelease({ tag, version, mainAncestor, changelog, verified }) {
+export function prepareRelease({ tag, version, mainAncestor, changelog, englishChangelog, verified }) {
   const metadata = installerMetadata(version);
   if (tag !== `v${version}`) throw new Error('the release tag differs from the package version');
   if (mainAncestor !== true) throw new Error('the release commit is not in main history');
@@ -101,6 +101,7 @@ export function prepareRelease({ tag, version, mainAncestor, changelog, verified
     tag,
     ...metadata,
     changelog: section,
+    ...(englishChangelog === undefined ? {} : { changelog_en: changelogSection(englishChangelog, version) }),
     ...checked,
   };
 }
@@ -191,6 +192,12 @@ export function manualUpdateThrough(groups, confirms) {
     .sort(compareVersions).at(-1) ?? null;
 }
 
+function releaseChanges(source, version) {
+  // CHANGELOG groups releases at H2; release notes omit that heading and promote its subsections.
+  return changelogSection(source, version).split('\n').slice(1).join('\n')
+    .trim().replace(/^(#{3,6}) /gm, (_, hashes) => `${hashes.slice(1)} `);
+}
+
 export function releaseNotes(plan, header, versionOutput, checksum) {
   if (plan.installer !== installerMetadata(plan.version).installer) throw new Error('invalid release plan');
   // These inputs still gate publication even though they are not printed in the notes.
@@ -198,29 +205,35 @@ export function releaseNotes(plan, header, versionOutput, checksum) {
   validateChecksum(checksum, plan.installer);
   const through = plan.manual_update_through;
   if (through !== null && !isReleaseVersion(through)) throw new Error('updates from earlier releases were not checked');
-  let template = header.replaceAll('\r\n', '\n');
+  let [template, englishTemplate, extraTemplate] = header.replaceAll('\r\n', '\n').split('\n<!-- openut:notes en -->\n');
   // The first line tells users of earlier releases to install by hand (release.md 16.8).
   const manualUpdate = /^.*\{manual_update_through\}.*\n\n/;
   if (!manualUpdate.test(template) || !template.includes('{changelog}')) {
     throw new Error('the release notes template is missing');
   }
   if (through === null) template = template.replace(manualUpdate, '');
-  // CHANGELOG groups releases at H2; release notes omit that heading and promote
-  // its subsections so changes and known issues match the published release layout.
-  const changes = changelogSection(plan.changelog, plan.version).split('\n').slice(1).join('\n')
-    .trim().replace(/^(#{3,6}) /gm, (_, hashes) => `${hashes.slice(1)} `);
   const cell = value => value.replaceAll('|', '&#124;').replace(/\r\n|[\r\n]/g, ' ');
   const values = {
     version: plan.version,
     manual_update_through: through,
-    changelog: changes,
+    changelog: releaseChanges(plan.changelog, plan.version),
     firmware: cell(plan.firmware.join('、')),
     ...Object.fromEntries(['vive_hub', 'steamvr', 'headset']
       .map(name => [name, cell(plan.tested[name] || '記載なし')])),
   };
   // The first release has no installed version to update.
   if (plan.version === '0.1.0') template = template.replace(/^## 更新方法\n[\s\S]*?(?=^## )/m, '');
-  return template.replace(/\{(version|manual_update_through|changelog|firmware|vive_hub|steamvr|headset)\}/g,
+  if (plan.changelog_en !== undefined) {
+    if (extraTemplate !== undefined || !englishTemplate || !manualUpdate.test(englishTemplate)
+        || !englishTemplate.includes('<!-- openut:changes en -->\n{changelog_en}\n<!-- openut:changes end -->')) {
+      throw new Error('the English release notes template is missing');
+    }
+    values.changelog_en = releaseChanges(plan.changelog_en, plan.version);
+    if (!values.changelog_en) throw new Error('the English changelog section is empty');
+    if (through === null) englishTemplate = englishTemplate.replace(manualUpdate, '');
+    template = `${template.trimEnd()}\n\n${englishTemplate}`;
+  }
+  return template.replace(/\{(version|manual_update_through|changelog|changelog_en|firmware|vive_hub|steamvr|headset)\}/g,
     (_, name) => values[name]).trimEnd() + '\n';
 }
 
@@ -261,6 +274,7 @@ function preflight(tag, output) {
     version: packages[0].version,
     mainAncestor: ancestor.status === 0,
     changelog: readFileSync(resolve(repository, 'CHANGELOG.md'), 'utf8'),
+    englishChangelog: readFileSync(resolve(repository, 'docs/guide/en/CHANGELOG.md'), 'utf8'),
     verified: parseVerifiedFile(resolve(repository, 'release/verified.toml')),
   });
   writePlan(plan, output);
